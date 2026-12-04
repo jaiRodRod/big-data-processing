@@ -202,10 +202,9 @@ Medium & \texttt{HI-Medium\_accounts.csv} & 139 MB  & 2\,087\,786 \\
 Todas las pruebas experimentales se ejecutan en un entorno local
 controlado sobre sistema operativo Linux (kernel 7.2.13), equipado con
 un procesador Intel Core i7-5600U a 2,60 GHz de cuatro núcleos lógicos
-y 15 GiB de memoria RAM. En el plano software, el proyecto emplea
-Python 3.14.8, PySpark 4.3.0 \cite{spark_docs} y OpenJDK 17.0.21.1
-(distribución Temurin), gestionando las dependencias de forma reproducible
-mediante \texttt{uv}.
+y 16 GiB de memoria RAM. En el plano software, el proyecto emplea
+Python 3.14.8, PySpark 4.3.0 \cite{spark_docs} y OpenJDK 17.0.21.1, 
+gestionando las dependencias de forma reproducible mediante \texttt{uv}.
 
 La sesión de Spark se inicializa con una configuración común para todas
 las versiones evaluadas. Se utiliza el modo local con todos los hilos
@@ -269,6 +268,19 @@ de secuencia dentro de la cuenta con \texttt{row\_number}. Esta consulta
 resulta especialmente exigente en memoria, ordenación y redistribución
 de datos.
 
+A diferencia de una agregación tradicional con \texttt{groupBy}, que colapsa
+todas las filas de un grupo en un único registro de salida, una función de
+ventana calcula un resultado para cada fila de entrada evaluando un conjunto
+relacionado de filas (denominado ventana) sin perder la granularidad original
+del \texttt{DataFrame}. Su funcionamiento en Spark se articula en tres
+elementos: la cláusula \texttt{partitionBy}, que agrupa lógicamente los
+registros por clave provocando un \textit{shuffle} para reunir cada grupo en
+el mismo ejecutor; la cláusula \texttt{orderBy}, que ordena las filas dentro
+de cada partición; y, de forma opcional, la definición de un marco
+(\textit{frame}) mediante \texttt{rowsBetween} o \texttt{rangeBetween}, que
+acota qué filas anteriores o posteriores respecto a la fila actual intervienen
+en el cálculo de funciones analíticas o de agregación.
+
 \subsection{Metodología de evaluación y métricas}
 
 La recolección de resultados se divide en dos procedimientos separados
@@ -278,7 +290,10 @@ configurable de pasadas de calentamiento seguidas de las pasadas medidas,
 limpiando la caché del catálogo entre iteraciones. En cada pasada se
 registran por separado el tiempo de carga, el tiempo de ejecución de la
 consulta y el tiempo total, resumiendo la serie mediante mediana,
-mínimo, máximo y desviación estándar.
+mínimo, máximo y desviación estándar. Además, realizaremos un calentamiento previo
+que consiste en ejecutar la consulta antes de iniciar las mediciones reales
+con el fin de estabilizar el entorno de ejecución y evitar que los costes
+iniciales de arranque distorsionen los tiempos observados.
 
 Por otro lado, el módulo de métricas ejecuta cada consulta una vez
 y consulta la API REST local de la interfaz web de Spark para capturar
