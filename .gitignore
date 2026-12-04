@@ -224,3 +224,7 @@ __marimo__/
 
 /data
 /results
+
+latex/*
+!latex/**/*.tex
+!latex/**/*.pdf
