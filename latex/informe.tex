@@ -1,0 +1,387 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Codificación e idioma ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+
+% --- Márgenes y diseño ---
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{parskip}
+\usepackage{fancyhdr}
+
+% --- Tablas, gráficos y código ---
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{amsmath}
+
+% --- Enlaces ---
+\usepackage[colorlinks=true, linkcolor=blue!60!black, urlcolor=blue!60!black, citecolor=blue!60!black]{hyperref}
+
+% --- Configuración de cabecera ---
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Procesamiento Escalable con Apache Spark — IBM AML}
+\rhead{\thepage}
+
+% --- Portada ---
+\title{
+    \textbf{Procesamiento Escalable de Datos con Apache Spark} \\
+    \large Estudio experimental e incremental sobre el dataset IBM AML
+}
+\author{
+    Jaime Ezequiel Rodriguez Rodriguez
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+% TODO: Breve resumen del trabajo, objetivo, metodología y principales hallazgos.
+\end{abstract}
+
+\newpage
+\tableofcontents
+\newpage
+
+% ==============================================================================
+\section{Introducción y Justificación}
+% ==============================================================================
+
+\subsection{Contexto y motivación}
+
+El volumen de transacciones financieras digitales 
+crece de forma continua, generando registros masivos
+que las entidades deben analizar tanto con fines
+operativos como de cumplimiento normativo.
+Uno de los casos de uso más exigentes en este ámbito
+es la prevención del blanqueo de capitales 
+(\textit{Anti-Money Laundering}, AML), donde es necesario
+inspeccionar millones de operaciones entre cuentas
+para identificar patrones anómalos, concentraciones por
+divisa o formato de pago, y secuencias temporales
+sospechosas. Cuando el volumen de datos supera la
+capacidad de procesamiento cómodo de herramientas
+en memoria de un solo hilo, resulta imprescindible
+recurrir a motores de procesamiento distribuido y
+escalable capaces de aprovechar el paralelismo y
+optimizar el uso de E/S y memoria.
+
+Para abordar este problema se ha seleccionado Apache Spark
+y, concretamente, su API de DataFrames junto con Spark SQL.
+Asimismo, se ha optado por centrar el estudio en consultas analíticas puras, 
+sin incorporar modelos de aprendizaje automático, con el fin de aislar
+y comprender mejor el comportamiento de Spark en el procesamiento 
+de datos a gran escala.
+
+Se empleará el conjunto de datos IBM Transactions for Anti-Money Laundering (AML),
+disponible en Kaggle.
+Este \textit{dataset} resulta especialmente idóneo dado que reproduce la estructura
+relacional típica del dominio financiero separando transacciones y metadatos de cuentas;
+incorpora una etiqueta explícita de actividad ilícita (\texttt{Is Laundering})
+que da sentido analítico real a los filtros y agregaciones;
+y por ultimo, se puede obtener facilmente en distintos tramos de tamaño
+(\textit{Small}, \textit{Medium} y \textit{Large}), lo que permite estudiar
+de manera controlada cómo escalan tanto los tiempos de ejecución
+como el consumo de recursos a medida que crece el volumen de entrada.
+
+\subsection{Objetivos del trabajo}
+
+El objetivo principal de este trabajo es diseñar, implementar
+y evaluar un conjunto estable de consultas analíticas sobre transacciones
+financieras y cuentas en Apache Spark, partiendo de una línea base medible
+y aplicando una secuencia de mejoras incrementales para analizar
+de forma rigurosa su impacto real en el rendimiento.
+
+Más allá de reducir los tiempos de ejecución, se busca establecer
+una metodología experimental reproducible basada en un núcleo fijo
+de tres consultas analíticas, $Q_1$ a $Q_3$, que cubran patrones
+representativos como el filtrado y la agregación, el enriquecimiento
+mediante \textit{joins} y el análisis secuencial con funciones de ventana.
+Sobre esta base común se pretende comprender el funcionamiento interno
+del motor de Spark, explicando el porqué técnico de cada mejora o limitación
+a partir de la evaluación perezosa, la inspección de los planes físicos
+con \texttt{.explain()}, el número de etapas, el volumen de \textit{shuffle}
+leído y escrito y el posible desbordamiento a disco.
+
+De forma paralela, se persigue evaluar optimizaciones progresivas tanto
+de manera aislada como acumulativa, analizando el efecto del tipado explícito
+con \texttt{StructType}, el almacenamiento columnar en Parquet,
+las distintas estrategias de \textit{join} y el uso de \texttt{broadcast()},
+el ajuste de particiones y control del \textit{shuffle}, y el refinamiento
+de los marcos en funciones de ventana. Asimismo, se estudiará cómo escalan
+estas versiones al incrementar el volumen de datos para identificar cuellos
+de botella de E/S, memoria y paralelismo.
+
+\subsection{Alcance y estructura del documento}
+
+El alcance del proyecto abarca el desarrollo en PySpark de seis versiones
+incrementales, desde \texttt{v0} hasta \texttt{v5}, aplicadas de manera uniforme
+sobre las consultas $Q_1$ a $Q_3$, así como la recolección sistemática
+de tiempos de ejecución, métricas del motor de Spark y planes físicos.
+Queda fuera del alcance el entrenamiento de modelos predictivos
+de \textit{machine learning}, manteniéndose la experimentación en un entorno 
+local controlado y reproducible.
+
+El resto del informe se organiza en cinco secciones adicionales.
+En la Sección 2 se detallan el esquema y los volúmenes del \textit{dataset}
+IBM AML, las características del entorno hardware y software,
+el diseño de las consultas $Q_1$ a $Q_3$ y la metodología de medición.
+A continuación, la Sección 3 presenta cada versión incremental de forma
+progresiva, exponiendo la hipótesis de partida, los cambios aplicados,
+los resultados obtenidos y su justificación técnica mediante planes
+de ejecución y métricas.
+En la Sección 4 se sintetiza la evolución acumulada desde \texttt{v0}
+hasta \texttt{v5}, analizando la escalabilidad entre volúmenes de datos
+y resumiendo las lecciones aprendidas sobre el motor de Spark.
+Por su parte, la Sección 5 describe el flujo de trabajo asistido por
+Inteligencia Artificial Generativa, recoge ejemplos representativos
+de \textit{prompts} y reflexiona sobre sus beneficios, errores detectados
+y criterios de validación. Finalmente, la Sección 6 cierra el documento
+contrastando los resultados con los objetivos iniciales y proponiendo
+posibles líneas de trabajo futuro.
+
+% ==============================================================================
+\section{Fuentes de Datos y Entorno Experimental}
+% ==============================================================================
+
+\subsection{Descripción del dataset IBM AML}
+
+El conjunto de datos utilizado en este estudio es IBM Transactions
+for Anti-Money Laundering (AML), publicado en Kaggle por Erik Altman
+\cite{ibm_aml}. Se trata de un \textit{dataset} sintético diseñado para
+reproducir transacciones financieras realistas entre cuentas bancarias,
+incluyendo operaciones legítimas y patrones etiquetados de blanqueo
+de capitales. Para este trabajo se utilizan las variantes de tamaño
+\textit{Small} y \textit{Medium} en su versión de alta incidencia ilícita
+(prefijo \texttt{HI}), quedando fuera la variante \textit{Large} por las
+limitaciones de memoria y disco del entorno local de pruebas.
+
+Cada variante se compone de dos ficheros CSV diferenciados.
+El fichero de transacciones (\texttt{Trans}) recoge cada movimiento
+económico con once columnas: \texttt{Timestamp}, \texttt{From Bank},
+\texttt{Account} (cuenta de origen), \texttt{To Bank}, \texttt{Account}
+(cuenta de destino), \texttt{Amount Received}, \texttt{Receiving Currency},
+\texttt{Amount Paid}, \texttt{Payment Currency}, \texttt{Payment Format}
+y \texttt{Is Laundering}. Cabe destacar que la cabecera original repite
+el nombre \texttt{Account} para la cuenta emisora y la receptora, por lo que
+durante la carga en Spark se renombran explícitamente a \texttt{From Account}
+y \texttt{To Account} para evitar ambigüedades en las consultas.
+
+Por su parte, el fichero de cuentas (\texttt{accounts}) actúa como tabla
+de dimensiones con cinco columnas: \texttt{Bank Name}, \texttt{Bank ID},
+\texttt{Account Number}, \texttt{Entity ID} y \texttt{Entity Name}.
+En la Tabla~\ref{tab:dataset_volumes} se resumen los tamaños en disco
+y el número de registros de ambos ficheros para los volúmenes evaluados.
+
+\begin{table}[H]
+\centering
+\caption{Volumen de los ficheros CSV del dataset IBM AML evaluados.}
+\label{tab:dataset_volumes}
+\begin{tabular}{llrr}
+\toprule
+Variante & Fichero & Tamaño en disco & Registros (sin cabecera) \\
+\midrule
+Small  & \texttt{HI-Small\_Trans.csv}     & 454 MB  & 5\,078\,345 \\
+Small  & \texttt{HI-Small\_accounts.csv}  & 33 MB   & 518\,581 \\
+Medium & \texttt{HI-Medium\_Trans.csv}    & 2,9 GB  & 31\,898\,238 \\
+Medium & \texttt{HI-Medium\_accounts.csv} & 139 MB  & 2\,087\,786 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Entorno de ejecución y configuración}
+
+Todas las pruebas experimentales se ejecutan en un entorno local
+controlado sobre sistema operativo Linux (kernel 7.2.13), equipado con
+un procesador Intel Core i7-5600U a 2,60 GHz de cuatro núcleos lógicos
+y 15 GiB de memoria RAM. En el plano software, el proyecto emplea
+Python 3.14.8, PySpark 4.3.0 \cite{spark_docs} y OpenJDK 17.0.21.1
+(distribución Temurin), gestionando las dependencias de forma reproducible
+mediante \texttt{uv}.
+
+La sesión de Spark se inicializa con una configuración común para todas
+las versiones evaluadas. Se utiliza el modo local con todos los hilos
+disponibles mediante \texttt{local[*]}, fijando la dirección del
+\textit{driver} en \texttt{127.0.0.1} y manteniendo habilitada la
+optimización adaptativa de consultas (\texttt{spark.sql.adaptive.enabled = true}).
+Asimismo, el nivel de registro se establece en \texttt{ERROR} para evitar
+que los mensajes informativos interfieran con la lectura de resultados.
+Los parámetros específicos de particionado y memoria que varían en
+versiones concretas se detallan en su apartado correspondiente de la
+Sección 3.
+
+\subsection{Diseño del conjunto de consultas (\texorpdfstring{$Q_1$--$Q_3$}{Q1--Q3})}
+
+Con el fin de comparar todas las versiones en igualdad de condiciones,
+se ha definido una interfaz común (\texttt{BaseQuery}) que separa cada
+consulta en tres fases: carga de datos, construcción declarativa del
+\texttt{DataFrame} resultante y ejecución materializada. Para medir el
+coste real de procesamiento en Spark sin introducir cuellos de botella
+por escritura en disco o recolección masiva en el \textit{driver},
+la fase de ejecución utiliza el formato \texttt{noop}, el cual obliga
+al motor a evaluar por completo el plan físico descartando la salida
+final.
+
+\subsubsection{Q1: Agregación y filtrado por dimensión}
+
+La primera consulta evalúa el patrón clásico de filtrado selectivo
+y agregación sobre la tabla de transacciones. En primer lugar, filtra
+las operaciones con importe pagado positivo (\texttt{Amount Paid > 0}).
+A continuación, agrupa por divisa de pago (\texttt{Payment Currency})
+y formato de pago (\texttt{Payment Format}) para calcular el número total
+de transacciones, el volumen total pagado, el importe medio por operación,
+el recuento de casos marcados como blanqueo (\texttt{Is Laundering == 1})
+y la suma monetaria de dichas operaciones ilícitas. Finalmente, ordena
+el resultado de forma descendente según el volumen total pagado.
+
+\subsubsection{Q2: Enriquecimiento con tabla de cuentas (\textit{joins})}
+
+La segunda consulta introduce el cruce relacional entre la tabla de
+hechos de transacciones y la tabla dimensional de cuentas. En la línea
+base, la unión de tipo \textit{inner join} se realiza emparejando
+\texttt{From Account} con \texttt{Account Number} antes de aplicar
+el filtro de importes positivos. Tras el cruce, los datos se agrupan
+por entidad bancaria (\texttt{Bank Name}) y titular (\texttt{Entity Name})
+para obtener el total de operaciones, el importe acumulado y el número
+de transacciones ilícitas, ordenando de nuevo de forma descendente por
+volumen pagado. Esta estructura permite estudiar en versiones posteriores
+el impacto de reordenar el \textit{join} y aplicar estrategias de difusión.
+
+\subsubsection{Q3: Análisis temporal y de secuencia con \texttt{Window}}
+
+La tercera consulta aborda el análisis secuencial por cuenta mediante
+funciones de ventana \cite{armbrust2015}. Se define una partición
+por cuenta emisora (\texttt{From Account}) ordenada cronológicamente por
+\texttt{Timestamp}, junto con una ventana móvil acotada a las cinco
+operaciones más recientes mediante \texttt{rowsBetween(-4, 0)}.
+Para cada transacción se calcula el importe de la operación previa con
+\texttt{lag}, la diferencia respecto a dicho importe, el acumulado
+histórico pagado, la media móvil de cinco transacciones y el número
+de secuencia dentro de la cuenta con \texttt{row\_number}. Esta consulta
+resulta especialmente exigente en memoria, ordenación y redistribución
+de datos.
+
+\subsection{Metodología de evaluación y métricas}
+
+La recolección de resultados se divide en dos procedimientos separados
+para evitar que la instrumentación altere los tiempos medidos.
+Por un lado, el módulo de tiempos ejecuta para cada consulta un número
+configurable de pasadas de calentamiento seguidas de las pasadas medidas,
+limpiando la caché del catálogo entre iteraciones. En cada pasada se
+registran por separado el tiempo de carga, el tiempo de ejecución de la
+consulta y el tiempo total, resumiendo la serie mediante mediana,
+mínimo, máximo y desviación estándar.
+
+Por otro lado, el módulo de métricas ejecuta cada consulta una vez
+y consulta la API REST local de la interfaz web de Spark para capturar
+los contadores reales de cada etapa. Entre los indicadores recopilados
+se encuentran el número de etapas y tareas, el volumen leído en disco,
+los bytes y registros leídos y escritos en fase de \textit{shuffle},
+el tiempo de espera de red o transferencia, el desbordamiento a memoria
+y disco (\textit{spill}), el pico de memoria de ejecución, el tiempo de
+CPU y el tiempo de recolección de basura de la JVM. Además, se almacena
+el plan físico ejecutado junto con el número de particiones resultantes
+para poder justificar técnicamente cada cambio observado.
+
+% ==============================================================================
+\section{Evolución Incremental y Análisis de Mejoras}
+% ==============================================================================
+
+\subsection{v0 — Baseline inicial}
+% TODO: Implementación base (lectura CSV directa), tiempos observados, análisis del plan físico y cuellos de botella detectados.
+
+\subsection{v1 — Tipado explícito y esquema (\texttt{StructType})}
+% TODO: Cambios aplicados, hipótesis, comparativa frente a v0 y explicación del comportamiento en Spark.
+
+\subsection{v2 — Almacenamiento columnar en Parquet}
+% TODO: Conversión CSV -> Parquet (tiempo separado), tamaño en disco, column pruning, lectura selectiva y comparativa frente a v1.
+
+\subsection{v3 — Estrategia de \textit{joins} (orden y \texttt{broadcast})}
+% TODO: Comparativa join antes vs. join después de agregar, uso de broadcast(), impacto en shuffle y planes de ejecución.
+
+\subsection{v4 — Particionado y control de \textit{shuffle}}
+% TODO: Ajuste de spark.sql.shuffle.partitions, repartition/coalesce, análisis de paralelismo, shuffle read/write y escalabilidad (Small/Medium/Large).
+
+\subsection{v5 — Optimización de funciones de ventana (\texttt{Window})}
+% TODO: Refinamiento de partitionBy, orderBy y marcos (rowsBetween/rangeBetween) en Q3, impacto en ordenación y shuffle.
+
+% ==============================================================================
+\section{Análisis Global y Comparativa de Resultados}
+% ==============================================================================
+
+\subsection{Evolución de tiempos de ejecución (\texorpdfstring{$v_0$--$v_5$}{v0--v5})}
+% TODO: Tabla resumen y/o gráfica comparativa por consulta y tamaño de dataset.
+
+\subsection{Análisis de escalabilidad y recursos}
+% TODO: Comportamiento al crecer el volumen de datos (Small -> Medium -> Large), shuffle, memoria y límites del entorno.
+
+\subsection{Lecciones aprendidas sobre el motor de Spark}
+% TODO: Síntesis de por qué cada optimización tuvo (o no) el impacto esperado.
+
+% ==============================================================================
+\section{Uso de Inteligencia Artificial Generativa (IAG)}
+% ==============================================================================
+
+\subsection{Herramientas empleadas y flujo de trabajo}
+% TODO: Herramientas utilizadas y en qué fases del proyecto (código, depuración, análisis, documentación).
+
+\subsection{Ejemplos de \textit{prompts} y trazabilidad}
+% TODO: Prompts representativos y cómo se validaron/corrigieron las respuestas frente a los resultados reales de ejecución.
+
+\subsection{Ventajas, limitaciones y reflexión crítica}
+% TODO: Valor aportado, errores o alucinaciones detectadas y criterios de verificación aplicados.
+
+% ==============================================================================
+\section{Conclusiones y Trabajo Futuro}
+% ==============================================================================
+
+\subsection{Conclusiones}
+% TODO: Cierre general enlazando con los objetivos iniciales.
+
+\subsection{Líneas de trabajo futuro}
+% TODO: Posibles extensiones (p. ej., ejecución en clúster distribuido, Delta Lake/Iceberg, particionado en disco, etc.).
+
+% ==============================================================================
+% Referencias
+% ==============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{ibm_aml}
+E. Altman,
+\textit{IBM Transactions for Anti-Money Laundering (AML)},
+Kaggle Dataset, 2023.
+Disponible en: \url{https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml}.
+
+\bibitem{spark_docs}
+Apache Software Foundation,
+\textit{Apache Spark Documentation: Spark SQL, DataFrames and Datasets Guide},
+2025.
+Disponible en: \url{https://spark.apache.org/docs/latest/sql-programming-guide.html}.
+
+\bibitem{armbrust2015}
+M. Armbrust, R. S. Xin, C. Lian, Y. Huai, D. Liu, J. K. Bradley, X. Meng, T. Kaftan, M. J. Franklin, A. Ghodsi y M. Zaharia,
+\textit{Spark SQL: Relational Data Processing in Spark},
+Proceedings of the 2015 ACM SIGMOD International Conference on Management of Data, págs. 1383--1394, 2015.
+
+\bibitem{zaharia2016}
+M. Zaharia, R. S. Xin, P. Wendell, T. Das, M. Armbrust, A. Dave, X. Meng, J. Rosen, S. Venkataraman, M. J. Franklin, A. Ghodsi, J. Gonzalez, S. Shenker e I. Stoica,
+\textit{Apache Spark: A Unified Engine for Big Data Processing},
+Communications of the ACM, vol. 59, n.º 11, págs. 56--65, 2016.
+
+\bibitem{parquet_docs}
+Apache Software Foundation,
+\textit{Apache Parquet Documentation},
+2025.
+Disponible en: \url{https://parquet.apache.org/docs/}.
+
+\end{thebibliography}
+
+\end{document}
