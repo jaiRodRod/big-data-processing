@@ -512,7 +512,68 @@ en reemplazar la inferencia automática por un esquema explícito
 integridad de los tipos en cualquier escala.
 
 \subsection{v1 — Tipado explícito y esquema (\texttt{StructType})}
-% TODO: Cambios aplicados, hipótesis, comparativa frente a v0 y explicación del comportamiento en Spark.
+
+\subsubsection{Mejoras implementadas: definición de esquema explícito}
+
+Para resolver las limitaciones detectadas en $v_0$, la versión $v_1$ sustituye la inferencia automática de tipos (\texttt{inferSchema=True}) por la definición explícita del esquema de datos mediante \texttt{StructType} y \texttt{StructField} tanto para la tabla de transacciones como para la de cuentas. De este modo, Spark conoce de antemano el nombre y el tipo exacto de cada columna antes de iniciar la lectura de los ficheros CSV.
+
+Con esta modificación se persiguen dos objetivos principales. 
+Por un lado, eliminar la doble lectura del CSV, ya que al
+ prescindir de \texttt{inferSchema=True} Spark evita realizar 
+ una pasada previa sobre los datos para deducir los tipos, reduciendo 
+ el volumen total de lectura desde disco y el tiempo de carga inicial; 
+ y por otro lado, garantizar la integridad de los tipos, evitando 
+ errores de conversión o deducciones inconsistentes como los 
+ fallos \texttt{CAST\_INVALID\_INPUT} observados en $v_0$ 
+ sobre \textit{Large}. El resto de la arquitectura se mantiene 
+ idéntica a $v_0$, con el fin de aislar el impacto exclusivo 
+ del tipado explícito.
+
+\subsubsection{Resultados experimentales en el conjunto \textit{Small}}
+
+Los Cuadros~\ref{tab:v1_timings_small} y~\ref{tab:v1_metrics_small} recogen los tiempos de ejecución (1 pasada de calentamiento y 5 pasadas medidas) y las métricas internas de Spark para $v_1$ sobre el conjunto \textit{Small}. Los resultados correspondientes a los conjuntos \textit{Medium} y \textit{Large} quedan pendientes de ejecución y se incorporarán en una fase posterior.
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_1$ sobre el conjunto \textit{Small} (1 \textit{warmup} + 5 pasadas).}
+\label{tab:v1_timings_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 0,06 & 7,66  & 7,72  & 7,41  & 8,49  & 0,40 \\
+$Q_2$ & 0,04 & 12,20 & 12,23 & 12,11 & 13,05 & 0,38 \\
+$Q_3$ & 0,01 & 19,49 & 19,50 & 19,41 & 21,51 & 1,04 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_1$ sobre el conjunto \textit{Small}.}
+\label{tab:v1_metrics_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 13 & 34  & 1 & 907,81 & 0,15   & 0,09   & 0,00 & 760  & 19,13 \\
+$Q_2$ & 31 & 124 & 4 & 973,18 & 249,62 & 231,76 & 0,00 & 1068 & 30,56 \\
+$Q_3$ & 4  & 17  & 5 & 907,81 & 254,35 & 508,71 & 0,00 & 942  & 37,47 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Comparativa frente a $v_0$ y relación con la mejora realizada}
+
+Al comparar los resultados de $v_1$ frente a $v_0$ en el conjunto \textit{Small}, se observa una mejora sustancial en las métricas directamente ligadas a la fase de lectura, mientras que los costes asociados al intercambio de datos permanecen prácticamente invariables. En primer lugar, el coste de carga (\textit{LoadMed}) prácticamente desaparece: el tiempo medio de carga pasa de 11,70~s a 0,06~s en $Q_1$, de 15,29~s a 0,04~s en $Q_2$ y de 6,25~s a 0,01~s en $Q_3$, ya que al proporcionar el esquema de forma explícita, \texttt{spark.read.csv} deja de lanzar trabajos previos de inspección y se limita a registrar los metadatos de forma perezosa.
+
+Asimismo, se produce una notable reducción del volumen de lectura y del número de etapas. El volumen leído desde disco (\textit{Read}) desciende aproximadamente un 33\,\% en las tres consultas (de 1361,78~MB a 907,81~MB en $Q_1$ y $Q_3$, y de 1459,89~MB a 973,18~MB en $Q_2$), y se reducen ligeramente las etapas y tareas ($Q_1$ pasa de 15 a 13 \textit{stages}; $Q_2$ de 35 a 31; y $Q_3$ de 6 a 4) al eliminarse las fases dedicadas a inferir el esquema. Como consecuencia directa, el tiempo total mediano (\textit{TotMed}) se reduce en un 63\,\% en $Q_1$ (de 20,86~s a 7,72~s) y en un 67\,\% en $Q_2$ (de 37,05~s a 12,23~s), mientras que en la ejecución instrumentada tanto el tiempo total como el tiempo de recolección de basura (\textit{GC}) caen a menos de la mitad en las tres consultas (por ejemplo, el \textit{GC} baja de 2839~ms a 760~ms en $Q_1$ y de 3936~ms a 1068~ms en $Q_2$).
+
+Por el contrario, el volumen de datos intercambiados (\textit{ShufR} y \textit{ShufW}) y el número de particiones finales (\textit{Parts}) se mantienen prácticamente idénticos respecto a $v_0$ ($Q_2$ sigue moviendo ~250~MB de lectura y ~232~MB de escritura en \textit{shuffle}; $Q_3$ mantiene 5 particiones con 254,35~MB leídos y 508,71~MB escritos). Esto explica que $Q_3$ experimente la menor mejora relativa en \textit{TotMed} (de 21,94~s a 19,50~s, apenas un 11\,\%): aunque se elimina el coste de carga inicial, su cuello de botella principal sigue siendo el \textit{shuffle} y la ordenación exigidos por la función de ventana, aspectos que no se ven alterados por el tipado explícito y que deberán abordarse en versiones posteriores ($v_2$--$v_5$).
 
 \subsection{v2 — Almacenamiento columnar en Parquet}
 % TODO: Conversión CSV -> Parquet (tiempo separado), tamaño en disco, column pruning, lectura selectiva y comparativa frente a v1.
