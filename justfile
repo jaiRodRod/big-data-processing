@@ -160,6 +160,9 @@ precommit:
 
 spark_java_opts := "-XX:CompileCommand=exclude,java/io/FilterOutputStream.close -XX:TieredStopAtLevel=1"
 
+convert-parquet size="Small" log_level="ERROR" driver_memory="4g" output_dir="results":
+    PYTHONPATH=. uv run spark-submit --master "local[*]" --driver-memory {{driver_memory}} --conf "spark.driver.extraJavaOptions={{spark_java_opts}}" src/convert_to_parquet.py --size {{size}} --log-level {{log_level}} --output-dir {{output_dir}}
+
 run version="v0" size="Small" log_level="ERROR" driver_memory="4g":
     PYTHONPATH=. uv run spark-submit --master "local[*]" --driver-memory {{driver_memory}} --conf "spark.driver.extraJavaOptions={{spark_java_opts}}" src/code_runner.py --version {{version}} --size {{size}} --log-level {{log_level}}
 
