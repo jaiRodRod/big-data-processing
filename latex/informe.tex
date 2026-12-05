@@ -210,6 +210,55 @@ Large  & \texttt{HI-Large\_accounts.csv}  & 141 MB  & 2\,126\,855 \\
 \end{tabular}
 \end{table}
 
+\subsection{Formato columnar Apache Parquet y su uso en el proyecto}
+
+Apache Parquet es un formato de almacenamiento columnar de código abierto
+diseñado para el ecosistema de procesamiento distribuido de datos
+\cite{parquet_docs}. A diferencia de los ficheros de texto plano orientados a
+filas como CSV, donde todos los campos de un registro se almacenan de forma
+contigua como cadenas de caracteres, Parquet agrupa los datos por columnas.
+Internamente, cada fichero se divide en bloques horizontales denominados
+\textit{row groups}, compuestos a su vez por fragmentos de columna
+(\textit{column chunks}) y páginas de datos. Además, el pie del fichero
+(\textit{footer}) conserva el esquema tipado completo junto con estadísticas por
+bloque, como valores mínimos y máximos o recuentos de nulos.
+
+Esta organización física aporta tres ventajas fundamentales para cargas
+analíticas en Apache Spark. En primer lugar, permite aplicar compresión
+específica por columna de forma muy eficiente, ya que los valores contiguos
+comparten tipo de dato y suelen presentar baja entropía o patrones repetitivos.
+En segundo lugar, habilita la poda de columnas (\textit{column pruning}), de
+modo que cuando una consulta solo referencia un subconjunto de campos, el motor
+lee únicamente los fragmentos correspondientes en disco e ignora el resto. En
+tercer lugar, facilita el descenso de predicados (\textit{predicate pushdown}),
+permitiendo descartar \textit{row groups} completos antes de descomprimirlos si
+sus estadísticas demuestran que ningún registro satisface las condiciones de
+filtrado.
+
+En este proyecto, la transformación de los ficheros CSV originales a Parquet se
+realiza mediante un módulo independiente de preprocesamiento implementado en
+\texttt{src/convert\_to\_parquet.py}. Para cada tamaño de conjunto de datos,
+el proceso lee una única vez las tablas de transacciones y cuentas empleando el
+esquema explícito \texttt{StructType} y el formato de marca temporal
+(\texttt{timestampFormat}) definidos en $v_1$, y persiste el resultado con
+\texttt{df.write.mode("overwrite").parquet(...)}. Esta escritura utiliza por
+defecto el códec de compresión Snappy y almacena los tipos nativos en binario,
+como \texttt{DoubleType}, \texttt{IntegerType} y \texttt{TimestampType},
+registrando de forma separada los tamaños resultantes y el tiempo invertido en
+la conversión para no mezclar el coste único de preparación con el rendimiento
+de las consultas.
+
+A partir de la versión $v_2$, las consultas sustituyen la lectura desde CSV por
+la función auxiliar \texttt{read\_parquet\_dataset}, basada en
+\texttt{spark.read.parquet}. Al encontrarse el esquema y los tipos nativos
+incrustados en el \textit{footer} de cada conjunto Parquet, Spark prescinde de
+especificar manualmente el \texttt{StructType} o volver a parsear fechas y
+números desde texto en cada ejecución, activando además la lectura vectorizada
+por lotes (\textit{BatchedScan}). De este modo, Parquet cumple un doble papel en
+la metodología del trabajo, pues constituye la optimización central evaluada en
+$v_2$ y establece la base de almacenamiento eficiente sobre la que se analizan
+en $v_3$--$v_5$ las estrategias de \textit{join}, particionado y ventanas.
+
 \subsection{Entorno de ejecución y configuración}
 
 Todas las pruebas experimentales se ejecutan en un entorno local
@@ -764,7 +813,246 @@ a fila del CSV o en operaciones intensivas de \textit{shuffle} y ordenación
 como las de $Q_3$.
 
 \subsection{v2 — Almacenamiento columnar en Parquet}
-% TODO: Conversión CSV -> Parquet (tiempo separado), tamaño en disco, column pruning, lectura selectiva y comparativa frente a v1.
+
+\subsubsection{Conversión previa a Parquet y cambios implementados}
+
+Para superar las limitaciones inherentes a la lectura fila a fila de ficheros
+CSV observadas en $v_1$, la versión $v_2$ introduce el almacenamiento columnar en
+Apache Parquet como paso previo a la ejecución de las consultas. La conversión se
+ejecuta una sola vez por volumen de datos mediante el módulo dedicado
+\texttt{src/convert\_to\_parquet.py}, que lee los ficheros CSV con el esquema
+explícito de $v_1$ y los persiste en disco comprimidos con Snappy.
+
+Apache Parquet es un formato de almacenamiento binario y columnar de código
+abierto diseñado para sistemas de procesamiento distribuido: en lugar de guardar
+cada registro completo de forma contigua como texto plano (como ocurre en CSV),
+agrupa los valores por columna dentro de bloques horizontales denominados
+\textit{row groups} e incluye en el pie del fichero (\textit{footer}) el esquema
+con tipos nativos y estadísticas por bloque. Al integrarse con Spark mediante
+\texttt{spark.read.parquet}, el motor aprovecha directamente ese esquema
+incrustado sin necesidad de volver a parsear cadenas, habilita la lectura
+vectorizada por lotes (\textit{BatchedScan}) y aplica técnicas como la poda de
+columnas (\textit{column pruning}) y el descenso de predicados
+(\textit{predicate pushdown}) para leer de disco únicamente las columnas y
+bloques necesarios para cada consulta. En concreto, la lectura vectorizada por
+lotes procesa bloques de miles de valores columnares en memoria de una sola vez
+en lugar de iterar registro a registro, mejorando la localidad de caché y
+reduciendo la sobrecarga de ejecución en la JVM. La poda de columnas permite al
+lector omitir por completo aquellas columnas del esquema que no intervienen en la
+consulta, evitando leerlas y descomprimirlas desde disco. Asimismo, el descenso
+de predicados traslada las condiciones de filtrado hasta la capa de lectura, de
+modo que Spark aprovecha los valores mínimos y máximos de cada \textit{row group}
+para descartar bloques enteros que no pueden satisfacer el filtro. Por su parte,
+Snappy es un códec de
+compresión rápida desarrollado por Google que prioriza el rendimiento de
+compresión y descompresión frente a ratios extremos de compactación; su uso por
+defecto en Parquet nos sirve para reducir notablemente el espacio en disco y el
+coste de lectura E/S manteniendo una sobrecarga mínima de CPU al descomprimir
+los datos durante la ejecución de las consultas.
+
+El Cuadro~\ref{tab:v2_parquet_conversion} recoge el tamaño original en CSV, el
+tamaño resultante en Parquet, la ratio de compresión alcanzada y el tiempo de
+conversión para los tres volúmenes del \textit{dataset}.
+
+\begin{table}[H]
+\centering
+\caption{Resumen de la conversión única de CSV a Parquet (compresión Snappy) para los volúmenes \textit{Small}, \textit{Medium} y \textit{Large}.}
+\label{tab:v2_parquet_conversion}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Volumen} & \textbf{Tabla} & \textbf{CSV (MB)} & \textbf{Parquet (MB)} & \textbf{Ratio} & \textbf{Tiempo (s)} \\
+\midrule
+Small  & \texttt{transactions} & 453,63     & 125,46  & 3,62x & 15,47  \\
+Small  & \texttt{accounts}     & 32,48      & 12,44   & 2,61x & 0,95   \\
+Medium & \texttt{transactions} & 2891,33    & 799,47  & 3,62x & 87,89  \\
+Medium & \texttt{accounts}     & 138,29     & 58,10   & 2,38x & 2,89   \\
+Large  & \texttt{transactions} & 16\,262,78 & 4472,61 & 3,64x & 445,01 \\
+Large  & \texttt{accounts}     & 140,85     & 58,90   & 2,39x & 2,75   \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Los resultados de conversión muestran una reducción muy consistente del espacio
+en disco, alcanzando una compresión de entre 3,62x y 3,64x en la tabla de
+transacciones y de entre 2,38x y 2,61x en la de cuentas. Así, el fichero
+principal de transacciones pasa de 453,63~MB a 125,46~MB en \textit{Small}, de
+2891,33~MB a 799,47~MB en \textit{Medium} y de 16\,262,78~MB a 4472,61~MB en
+\textit{Large}. En las consultas $Q_1$--$Q_3$ de $v_2$, el único cambio
+implementado respecto a $v_1$ consiste en cargar los datos desde estos
+directorios Parquet mediante \texttt{spark.read.parquet}, manteniendo idéntica
+la lógica relacional y de ventanas para aislar el impacto exclusivo del formato
+de almacenamiento.
+
+\subsubsection{Resultados experimentales en los conjuntos \textit{Small} y \textit{Medium}}
+
+Los Cuadros~\ref{tab:v2_timings_small} y~\ref{tab:v2_metrics_small} presentan
+los tiempos medidos tras una pasada de calentamiento y cinco de registro, junto
+con las métricas internas de Spark para $v_2$ en el conjunto \textit{Small}. Por
+su parte, los Cuadros~\ref{tab:v2_timings_medium} y~\ref{tab:v2_metrics_medium}
+detallan los resultados equivalentes sobre el conjunto \textit{Medium},
+completándose ambos volúmenes sin errores.
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_2$ sobre el conjunto \textit{Small}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v2_timings_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 3,60 & 0,06 & 0,71 & 0,77 & 0,74 & 0,84 & 0,04 \\
+$Q_2$ & 3,70 & 0,11 & 2,99 & 3,09 & 3,08 & 3,14 & 0,03 \\
+$Q_3$ & 7,62 & 0,05 & 7,13 & 7,18 & 7,12 & 7,21 & 0,04 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_2$ sobre el conjunto \textit{Small}.}
+\label{tab:v2_metrics_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 119 & 1  & 0,54 & 0,53   & 0,28   & 0,00 & 1022 & 4,35 \\
+$Q_2$ & 17 & 233 & 16 & 1,01 & 253,16 & 150,89 & 0,00 & 4468 & 6,85 \\
+$Q_3$ & 5  & 66  & 17 & 0,22 & 254,68 & 509,37 & 0,00 & 6305 & 9,57 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_2$ sobre el conjunto \textit{Medium}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v2_timings_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 6,37  & 0,06 & 3,32  & 3,38  & 3,28  & 3,74  & 0,19 \\
+$Q_2$ & 22,46 & 0,15 & 21,80 & 21,95 & 21,64 & 22,33 & 0,27 \\
+$Q_3$ & 44,97 & 0,13 & 43,66 & 43,80 & 43,36 & 44,69 & 0,53 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_2$ sobre el conjunto \textit{Medium}.}
+\label{tab:v2_metrics_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 168 & 1  & 1,49 & 0,79    & 0,41    & 0,00    & 2037  & 10,09 \\
+$Q_2$ & 33 & 574 & 17 & 3,23 & 1377,50 & 1296,10 & 2558,72 & 11612 & 44,97 \\
+$Q_3$ & 5  & 98  & 28 & 0,31 & 1559,75 & 3119,49 & 4402,78 & 16684 & 58,13 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Comportamiento en \textit{Large} y confirmación de límites de almacenamiento}
+
+Al igual que en las versiones anteriores, se realizó una prueba de ejecución de
+$v_2$ sobre el volumen \textit{Large} para verificar si la compresión y la lectura
+selectiva de Parquet permitían completar la batería completa. En $Q_1$ y $Q_2$,
+el efecto del formato columnar fue extraordinario, reduciendo el tiempo total
+de $Q_1$ hasta los 20,86~s, con 1,09~s de carga y 19,77~s de consulta, y
+rebajando $Q_2$ hasta los 96,21~s, con apenas 0,14~s de carga y 96,08~s de
+consulta, frente a los 133,23~s y 197,81~s que requería $v_1$.
+
+No obstante, $Q_3$ volvió a fracasar tras 58,96~s durante la fase de escritura de
+\textit{shuffle} en la tarea 39 de la etapa 30, dentro del método
+\texttt{BypassMergeSortShuffleWriter.write}, lanzando nuevamente la excepción
+\texttt{java.io.IOException: No space left on device}. Aunque Parquet reduce de
+forma drástica el tamaño almacenado en disco y acelera la lectura inicial, la
+función de ventana de $Q_3$ proyecta todas las columnas de los casi ciento
+ochenta millones de registros y debe redistribuirlos en formato binario interno
+(\texttt{UnsafeRow}) por cuenta de origen, agotando de nuevo el espacio
+temporal disponible en el equipo.
+
+\subsubsection{Comparativa frente a \texorpdfstring{$v_1$}{v1} y análisis del plan físico}
+
+La transición desde CSV con esquema explícito en $v_1$ hacia Parquet en $v_2$
+produce una aceleración generalizada en todas las consultas y en ambos volúmenes
+evaluados. En \textit{Small}, la mediana de tiempo total desciende de 3,85~s a
+0,77~s en $Q_1$, lo que equivale a una reducción del 80\,\%, de 7,00~s a 3,09~s
+en $Q_2$, un 56\,\% menos, y de 13,32~s a 7,18~s en $Q_3$, un 46\,\% menos. En
+\textit{Medium}, las ganancias mantienen una magnitud similar, cayendo $Q_1$ de
+23,80~s a 3,38~s, un 86\,\% de mejora, $Q_2$ de 41,22~s a 21,95~s, un 47\,\%
+menos, y $Q_3$ de 80,24~s a 43,80~s, un 45\,\% menos.
+
+El análisis de los planes físicos y las métricas internas explica con claridad el
+origen de esta mejora. En primer lugar, la inspección de los operadores
+\texttt{FileScan parquet} confirma la activación de la lectura vectorizada por
+lotes (\texttt{Batched: true}) seguida de \texttt{ColumnarToRow}, así como la
+poda de columnas y el descenso de predicados (\texttt{PushedFilters}). En $Q_1$,
+Spark lee únicamente cuatro de las once columnas de transacciones y empuja el
+filtro \texttt{Amount Paid > 0} al lector de Parquet; en $Q_2$, selecciona solo
+tres de once columnas en transacciones y tres de cinco en cuentas. Esta lectura
+selectiva, unida a la compresión Snappy y al almacenamiento binario nativo de
+los tipos, desploma el volumen de datos leídos registrado en métricas desde los
+909,83~MB hasta valores de entre 0,22~MB y 1,01~MB en \textit{Small}, y desde
+cerca de 5785~MB hasta entre 0,31~MB y 3,23~MB en \textit{Medium}. En el caso de
+$Q_3$, aunque la consulta proyecta todas las columnas de la tabla, el ahorro
+proviene de la compresión columnar y de evitar el parseo repetido de las cadenas
+\texttt{Timestamp} en cada ejecución, ya que la fecha se lee directamente como
+\texttt{TimestampType}.
+
+Resulta especialmente relevante el comportamiento observado en $Q_2$ sobre el
+conjunto \textit{Small}. Mientras que en $v_1$ Spark ejecutaba la unión
+mediante \texttt{SortMergeJoin} en 31 etapas con 237,68~MB escritos en
+\textit{shuffle}, en $v_2$ el plan físico pasa automáticamente a utilizar
+\texttt{BroadcastHashJoin} sin ninguna sugerencia explícita en el código. Esto
+ocurre porque la tabla \texttt{HI-Small\_accounts.parquet} ocupa 12,44~MB en
+disco y, tras aplicar la poda a solo tres columnas, la estimación de tamaño del
+planificador cae por debajo del umbral de difusión automática de 10~MB
+establecido por defecto en \texttt{spark.sql.autoBroadcastJoinThreshold}. Al difundir
+directamente la tabla de cuentas, las etapas de $Q_2$ en \textit{Small} bajan de
+31 a 17 y la escritura en \textit{shuffle} se reduce a 150,89~MB. Por el
+contrario, en \textit{Medium} la tabla de cuentas en Parquet alcanza 58,10~MB y
+supera dicho umbral incluso tras la poda de columnas, por lo que Spark mantiene
+el \texttt{SortMergeJoin} en 33 etapas y un intercambio de 1296,10~MB escritos
+en \textit{shuffle}.
+
+Por último, conviene destacar que en \textit{Medium} el desbordamiento a disco
+(\textit{spill}) en $Q_2$ y $Q_3$ aumenta respecto a $v_1$, pasando de 251,69~MB
+a 2558,72~MB en $Q_2$ y de 670,23~MB a 4402,78~MB en $Q_3$, al tiempo que el
+tiempo de recolección de basura crece hasta 11\,612~ms y 16\,684~ms. Pese a este
+mayor volcado temporal, el tiempo total se reduce casi a la mitad en ambas
+consultas, lo que indica que la ingestión vectorizada desde Parquet alimenta
+con mucha mayor rapidez a los operadores de ordenación y \textit{shuffle} en los
+dieciséis hilos concurrentes, incrementando la presión simultánea sobre la
+memoria de ejecución sin dejar de suponer una ganancia neta muy significativa.
+
+\subsubsection{Utilidad demostrada del almacenamiento columnar}
+
+Los experimentos de $v_2$ demuestran que la migración de CSV a Parquet es la
+optimización de mayor impacto transversal sobre la entrada de datos. Al combinar
+compresión columnar, tipos binarios nativos, lectura vectorizada, poda de
+columnas y descenso de predicados, Parquet elimina casi por completo el coste de
+lectura y deserialización de texto, logrando reducciones de tiempo de entre el
+80\,\% y el 86\,\% en consultas analíticas puras de agregación como $Q_1$ y de en
+torno al 45\,\%--56\,\% en consultas dominadas por cruces o ventanas.
+
+Sin embargo, los resultados también ponen de manifiesto los límites del formato
+de almacenamiento cuando no se acompaña de optimizaciones lógicas y de ejecución.
+Una vez eliminada la barrera de la E/S inicial, el tiempo de $Q_2$ en
+\textit{Medium} continúa lastrado por un \textit{SortMergeJoin} con más de
+1,2~GB de \textit{shuffle} y 2,5~GB de desbordamiento, mientras que $Q_3$ sigue
+soportando más de 3,1~GB de escritura en \textit{shuffle} y 4,4~GB de
+\textit{spill} en \textit{Medium}. Estas observaciones motivan directamente el
+paso a $v_3$, orientado a optimizar la estrategia de unión en $Q_2$ mediante el
+reordenamiento de operaciones y el uso explícito de \texttt{broadcast()}.
 
 \subsection{v3 — Estrategia de \textit{joins} (orden y \texttt{broadcast})}
 % TODO: Comparativa join antes vs. join después de agregar, uso de broadcast(), impacto en shuffle y planes de ejecución.
