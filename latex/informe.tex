@@ -1055,7 +1055,197 @@ paso a $v_3$, orientado a optimizar la estrategia de unión en $Q_2$ mediante el
 reordenamiento de operaciones y el uso explícito de \texttt{broadcast()}.
 
 \subsection{v3 — Estrategia de \textit{joins} (orden y \texttt{broadcast})}
-% TODO: Comparativa join antes vs. join después de agregar, uso de broadcast(), impacto en shuffle y planes de ejecución.
+
+\subsubsection{Cambios implementados: pre-agregación y \textit{broadcast join}}
+
+A partir de los cuellos de botella identificados en $v_2$, la versión $v_3$
+actúa exclusivamente sobre la consulta $Q_2$, implementada en
+\texttt{src/version3/q2\_v3.py}, que es la única de la batería que realiza una
+unión entre la tabla de transacciones y la tabla de cuentas. Las consultas $Q_1$
+y $Q_3$ operan únicamente sobre \texttt{transactions} y mantienen exactamente la
+misma implementación que en $v_2$ para preservar la comparabilidad incremental y
+aislar el efecto de la estrategia de \textit{join}.
+
+En Apache Spark, la operación de \textit{broadcast}, invocada explícitamente
+mediante \texttt{F.broadcast()}, es un mecanismo de optimización para uniones
+asimétricas en las que una de las tablas es considerablemente más pequeña que
+la otra. En lugar de reparticionar y ordenar ambos conjuntos de datos a través
+de la red para ejecutar un \texttt{SortMergeJoin}, Spark recopila el
+\textit{DataFrame} marcado para difusión en el \textit{driver}, lo serializa y
+envía una copia completa a todos los ejecutores, donde queda indexado en
+memoria como una tabla \textit{hash} local. De este modo, cada partición de la
+tabla grande puede realizar el cruce directamente en memoria mediante un
+\texttt{BroadcastHashJoin}, evitando tanto el tráfico de \textit{shuffle} sobre
+la tabla de hechos como la ordenación previa de ambas ramas.
+
+En $v_0$--$v_2$, $Q_2$ cruzaba primero todas las filas de transacciones con la
+tabla de cuentas y aplicaba después el filtrado y la agregación por entidad y
+banco. En $v_3$, esta lógica se reestructura en tres pasos coordinados en forma
+de flujo continuo. En primer lugar, se reordena el \textit{join} mediante una
+pre-agregación previa: se filtran las transacciones con \texttt{Amount Paid > 0}
+y se agrupan por \texttt{From Account} para calcular los parciales
+\texttt{tx\_count}, \texttt{total\_amount\_paid} y \texttt{laundering\_count}
+antes del cruce, reduciendo la cardinalidad de entrada desde decenas o cientos
+de millones de filas hasta el número de cuentas emisoras activas. En segundo
+lugar, dado que en \textit{Medium} y \textit{Large} la tabla \texttt{accounts}
+supera el umbral automático de 10~MB de
+\texttt{spark.sql.autoBroadcastJoinThreshold} y provocaba un
+\texttt{SortMergeJoin} en $v_2$, se proyectan únicamente las tres columnas
+necesarias, \texttt{Account Number}, \texttt{Bank Name} y \texttt{Entity Name},
+y se fuerza la difusión con \texttt{F.broadcast()} para ejecutar un
+\texttt{BroadcastHashJoin} sin intercambio ni ordenación de la tabla de cuentas.
+Por último, como un mismo par de banco y entidad puede agrupar múltiples
+cuentas, tras el cruce se realiza una re-agregación final por \texttt{Bank Name}
+y \texttt{Entity Name} que consolida las sumas parciales y ordena el resultado de
+forma descendente según \texttt{total\_amount\_paid}.
+
+\subsubsection{Resultados experimentales en los conjuntos \textit{Small} y \textit{Medium}}
+
+Los Cuadros~\ref{tab:v3_timings_small} y~\ref{tab:v3_metrics_small} recogen los
+tiempos medidos tras una pasada de calentamiento y cinco de registro, junto con
+las métricas internas de Spark para $v_3$ en el conjunto \textit{Small}. Por su
+parte, los Cuadros~\ref{tab:v3_timings_medium} y~\ref{tab:v3_metrics_medium}
+presentan los resultados equivalentes sobre el conjunto \textit{Medium},
+completándose todas las ejecuciones sin errores.
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_3$ sobre el conjunto \textit{Small}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v3_timings_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 3,34 & 0,06 & 0,69 & 0,74 & 0,71 & 0,84 & 0,05 \\
+$Q_2$ & 2,96 & 0,10 & 2,53 & 2,63 & 2,57 & 2,66 & 0,04 \\
+$Q_3$ & 7,61 & 0,05 & 7,30 & 7,36 & 7,33 & 7,52 & 0,08 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_3$ sobre el conjunto \textit{Small}.}
+\label{tab:v3_metrics_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 119 & 1  & 0,54 & 0,53   & 0,28   & 0,00 & 1229 & 4,36 \\
+$Q_2$ & 26 & 379 & 16 & 1,01 & 158,58 & 137,76 & 0,00 & 5698 & 5,82 \\
+$Q_3$ & 5  & 66  & 17 & 0,22 & 254,68 & 509,37 & 0,00 & 6584 & 9,64 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_3$ sobre el conjunto \textit{Medium}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v3_timings_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 6,38  & 0,07 & 3,36  & 3,42  & 3,36  & 3,67  & 0,13 \\
+$Q_2$ & 11,22 & 0,12 & 10,93 & 11,05 & 11,01 & 11,44 & 0,18 \\
+$Q_3$ & 43,71 & 0,14 & 43,51 & 43,65 & 43,39 & 44,02 & 0,26 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_3$ sobre el conjunto \textit{Medium}.}
+\label{tab:v3_metrics_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 168 & 1  & 1,49 & 0,79    & 0,41    & 0,00    & 2462  & 9,89  \\
+$Q_2$ & 26 & 462 & 17 & 3,23 & 774,20  & 691,39  & 0,00    & 9736  & 21,69 \\
+$Q_3$ & 5  & 98  & 28 & 0,31 & 1559,75 & 3119,49 & 5581,30 & 15484 & 55,60 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Comportamiento en \textit{Large}}
+
+La prueba sobre el volumen \textit{Large} confirma que el beneficio de la nueva
+estrategia de unión se amplifica con el tamaño de los datos. Mientras que $Q_1$
+mantiene un tiempo total prácticamente idéntico al de $v_2$ con 20,60~s, de los
+cuales 1,10~s corresponden a carga y 19,51~s a consulta, $Q_2$ reduce su tiempo
+total desde los 96,21~s de $v_2$ hasta los 36,31~s, con 0,14~s de carga y
+36,17~s de consulta, lo que supone una mejora del 62,3\,\% en el conjunto
+masivo.
+
+Por el contrario, $Q_3$ volvió a interrumpirse tras 60,15~s en la tarea 39 de la
+etapa 26, dentro de \texttt{BypassMergeSortShuffleWriter.write}, con la
+excepción \texttt{java.io.IOException: No space left on device}. Este
+comportamiento es el esperado, ya que $Q_3$ no contiene uniones y su optimización
+específica corresponde a etapas posteriores del proyecto.
+
+\subsubsection{Comparativa frente a \texorpdfstring{$v_2$}{v2} y análisis del plan físico}
+
+Como era previsible al mantener inalteradas $Q_1$ y $Q_3$, sus medianas de
+tiempo total en \textit{Small}, de 0,74~s y 7,36~s frente a 0,77~s y 7,18~s en
+$v_2$, y en \textit{Medium}, de 3,42~s y 43,65~s frente a 3,38~s y 43,80~s,
+permanecen dentro de la variabilidad normal entre ejecuciones, conservando
+exactamente el mismo número de etapas, tareas y volumen de \textit{shuffle}. En
+cambio, $Q_2$ experimenta una aceleración progresiva conforme crece el volumen
+de entrada: en \textit{Small} desciende de 3,09~s a 2,63~s, un 15,0\,\% menos, en
+\textit{Medium} cae casi a la mitad pasando de 21,95~s a 11,05~s, un 49,7\,\%
+de mejora, y en \textit{Large} se recorta de 96,21~s a 36,31~s, un 62,3\,\% más
+rápida.
+
+La inspección de los planes físicos y las métricas internas explica esta
+diferencia de escala. En \textit{Medium}, el plan de $v_2$ ejecutaba la unión
+mediante \texttt{SortMergeJoin}, obligando a reparticionar y ordenar por clave
+tanto las transacciones, mediante \texttt{Exchange hashpartitioning} sobre
+\texttt{From Account} en 200 particiones y su correspondiente operador
+\texttt{Sort}, como las cuentas, mediante \texttt{Exchange hashpartitioning}
+sobre \texttt{Account Number} y \texttt{Sort}, antes de agregar por banco y
+entidad. En $v_3$, el plan físico muestra que Spark aplica primero el filtro y
+un \texttt{HashAggregate} parcial y final por \texttt{From Account}, difunde la
+tabla de cuentas proyectada mediante \texttt{BroadcastExchange
+HashedRelationBroadcastMode} y resuelve el cruce con
+\texttt{BroadcastHashJoin}. Al eliminar por completo el \textit{shuffle} y la
+ordenación de ambas ramas en la unión, las etapas de $Q_2$ en \textit{Medium}
+se reducen de 33 a 26 y las tareas de 574 a 462; la lectura en \textit{shuffle}
+baja de 1377,50~MB a 774,20~MB, un 43,8\,\% menos, y la escritura de 1296,10~MB
+a 691,39~MB, un 46,7\,\% menos. Aún más significativo resulta el efecto sobre la
+memoria, pues el desbordamiento a disco, o \textit{spill}, pasa de 2558,72~MB en
+$v_2$ a 0,00~MB en $v_3$, y el tiempo de recolección de basura desciende de
+11\,612~ms a 9736~ms.
+
+En \textit{Small}, donde $v_2$ ya utilizaba automáticamente
+\texttt{BroadcastHashJoin}, la pre-agregación previa introduce una etapa
+adicional de \texttt{HashAggregate} antes del cruce, pasando de 17 a 26 etapas y
+de 233 a 379 tareas. Sin embargo, al reducir el número de filas que atraviesan
+el \textit{join} y la re-agregación posterior, el volumen leído en
+\textit{shuffle} desciende de 253,16~MB a 158,58~MB, un 37,4\,\% menos, y el
+escrito de 150,89~MB a 137,76~MB, un 8,7\,\% menos, compensando con creces el
+coste de la etapa extra y reduciendo el tiempo mediano a 2,63~s.
+
+\subsubsection{Conclusión sobre la estrategia de \textit{joins}}
+
+Los resultados de $v_3$ demuestran que el reordenamiento lógico de la consulta,
+pre-agregando la tabla de hechos antes del cruce, combinado con la difusión
+explícita de la tabla de dimensiones mediante \texttt{F.broadcast()} constituye
+una optimización decisiva para cargas analíticas con uniones estrella. En
+\textit{Medium} y \textit{Large}, donde la tabla de cuentas supera el umbral
+automático de difusión de Spark, evitar el \texttt{SortMergeJoin} elimina por
+completo el \textit{spill} a disco, recorta casi a la mitad el tráfico de
+\textit{shuffle} y acelera la consulta hasta un 62,3\,\%. Con la estrategia de
+\textit{joins} resuelta, la siguiente iteración, $v_4$, abordará el control
+explícito del particionado y del paralelismo de \textit{shuffle}.
 
 \subsection{v4 — Particionado y control de \textit{shuffle}}
 % TODO: Ajuste de spark.sql.shuffle.partitions, repartition/coalesce, análisis de paralelismo, shuffle read/write y escalabilidad (Small y Medium).
