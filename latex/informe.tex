@@ -160,9 +160,10 @@ for Anti-Money Laundering (AML), publicado en Kaggle por Erik Altman
 reproducir transacciones financieras realistas entre cuentas bancarias,
 incluyendo operaciones legítimas y patrones etiquetados de blanqueo
 de capitales. Para este trabajo se utilizan las variantes de tamaño
-\textit{Small} y \textit{Medium} en su versión de alta incidencia ilícita
-(prefijo \texttt{HI}), quedando fuera la variante \textit{Large} por las
-limitaciones de memoria y disco del entorno local de pruebas.
+\textit{Small}, \textit{Medium} y \textit{Large} en su versión de alta
+incidencia ilícita (prefijo \texttt{HI}), empleando el conjunto \textit{Large}
+en la medida de lo posible, ya que en determinadas ejecuciones la máquina local
+no es capaz de asumir la carga de cómputo, memoria o disco necesaria.
 
 Cada variante se compone de dos ficheros CSV diferenciados.
 El fichero de transacciones (\texttt{Trans}) recoge cada movimiento
@@ -193,6 +194,8 @@ Small  & \texttt{HI-Small\_Trans.csv}     & 454 MB  & 5\,078\,345 \\
 Small  & \texttt{HI-Small\_accounts.csv}  & 33 MB   & 518\,581 \\
 Medium & \texttt{HI-Medium\_Trans.csv}    & 2,9 GB  & 31\,898\,238 \\
 Medium & \texttt{HI-Medium\_accounts.csv} & 139 MB  & 2\,087\,786 \\
+Large  & \texttt{HI-Large\_Trans.csv}     & 16 GB   & 179\,702\,229 \\
+Large  & \texttt{HI-Large\_accounts.csv}  & 141 MB  & 2\,126\,855 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -202,10 +205,9 @@ Medium & \texttt{HI-Medium\_accounts.csv} & 139 MB  & 2\,087\,786 \\
 Todas las pruebas experimentales se ejecutan en un entorno local
 controlado sobre sistema operativo Linux (kernel 7.2.13), equipado con
 un procesador Intel Core i7-5600U a 2,60 GHz de cuatro núcleos lógicos
-y 15 GiB de memoria RAM. En el plano software, el proyecto emplea
-Python 3.14.8, PySpark 4.3.0 \cite{spark_docs} y OpenJDK 17.0.21.1
-(distribución Temurin), gestionando las dependencias de forma reproducible
-mediante \texttt{uv}.
+y 16 GiB de memoria RAM. En el plano software, el proyecto emplea
+Python 3.14.8, PySpark 4.3.0 \cite{spark_docs} y OpenJDK 17.0.21.1, 
+gestionando las dependencias de forma reproducible mediante \texttt{uv}.
 
 La sesión de Spark se inicializa con una configuración común para todas
 las versiones evaluadas. Se utiliza el modo local con todos los hilos
@@ -217,6 +219,49 @@ que los mensajes informativos interfieran con la lectura de resultados.
 Los parámetros específicos de particionado y memoria que varían en
 versiones concretas se detallan en su apartado correspondiente de la
 Sección 3.
+
+\subsection{Modelo de ejecución y conceptos clave de Spark}
+
+Para comprender el comportamiento de las consultas sobre esta configuración,
+resulta útil precisar la arquitectura básica de ejecución en Spark. Un
+trabajo (\textit{job}) representa el cómputo completo desencadenado por una
+acción sobre un \texttt{DataFrame}, como la lectura de datos o la
+materialización de una consulta. En un clúster distribuido, el gestor de
+recursos asigna múltiples ejecutores repartidos entre distintos nodos
+(máquinas físicas o virtuales) según la configuración estática o dinámica
+definida; en cambio, al emplear el modo \texttt{local[*]}, toda la aplicación
+se ejecuta en una única máquina virtual de Java que actúa a la vez como
+\textit{driver} coordinador y como único ejecutor, lanzando tantos hilos de
+trabajo en paralelo como núcleos lógicos posee el procesador (cuatro en el
+equipo empleado).
+
+Cada trabajo se descompone en etapas (\textit{stages}), que agrupan bloques
+de operaciones ejecutables en paralelo sin necesidad de redistribuir datos.
+Cada etapa se divide a su vez en tareas (\textit{tasks}), que constituyen la
+unidad mínima de cómputo y procesan una partición concreta de los datos.
+Por su parte, el número de particiones resultantes (\texttt{Parts}) refleja
+el grado de paralelismo con el que queda distribuido el \texttt{DataFrame}
+final.
+
+El término \textit{shuffle} hace referencia al proceso de redistribución de
+los datos entre particiones, necesario en operaciones como agrupaciones,
+uniones o funciones de ventana donde los registros con una misma clave
+deben coincidir juntos (asignándose típicamente mediante una función
+\textit{hash} sobre la clave). Aunque en modo local no existe transferencia
+por red entre máquinas distintas, el \textit{shuffle} se sigue produciendo
+entre particiones: Spark debe serializar los datos, escribir ficheros
+temporales en disco local por partición destino y volverlos a leer, lo que
+constituye uno de los principales cuellos de botella de rendimiento.
+
+Finalmente, el desbordamiento (\textit{spill}) mide la cantidad de datos que
+superan la memoria asignada a la ejecución y deben volcarse temporalmente a
+disco, penalizando el rendimiento por el incremento de operaciones de
+entrada y salida (un valor nulo indica que el procesamiento cupo por
+completo en RAM). De forma complementaria, el tiempo de recolección de basura
+(\textit{garbage collection} o \texttt{GC}) registra el tiempo que la
+máquina virtual de Java invierte en liberar memoria no utilizada; un valor
+elevado respecto al tiempo de ejecución evidencia presión sobre el
+\textit{heap}.
 
 \subsection{Diseño del conjunto de consultas (\texorpdfstring{$Q_1$--$Q_3$}{Q1--Q3})}
 
@@ -269,6 +314,19 @@ de secuencia dentro de la cuenta con \texttt{row\_number}. Esta consulta
 resulta especialmente exigente en memoria, ordenación y redistribución
 de datos.
 
+A diferencia de una agregación tradicional con \texttt{groupBy}, que colapsa
+todas las filas de un grupo en un único registro de salida, una función de
+ventana calcula un resultado para cada fila de entrada evaluando un conjunto
+relacionado de filas (denominado ventana) sin perder la granularidad original
+del \texttt{DataFrame}. Su funcionamiento en Spark se articula en tres
+elementos: la cláusula \texttt{partitionBy}, que agrupa lógicamente los
+registros por clave provocando un \textit{shuffle} para reunir cada grupo en
+el mismo ejecutor; la cláusula \texttt{orderBy}, que ordena las filas dentro
+de cada partición; y, de forma opcional, la definición de un marco
+(\textit{frame}) mediante \texttt{rowsBetween} o \texttt{rangeBetween}, que
+acota qué filas anteriores o posteriores respecto a la fila actual intervienen
+en el cálculo de funciones analíticas o de agregación.
+
 \subsection{Metodología de evaluación y métricas}
 
 La recolección de resultados se divide en dos procedimientos separados
@@ -278,7 +336,10 @@ configurable de pasadas de calentamiento seguidas de las pasadas medidas,
 limpiando la caché del catálogo entre iteraciones. En cada pasada se
 registran por separado el tiempo de carga, el tiempo de ejecución de la
 consulta y el tiempo total, resumiendo la serie mediante mediana,
-mínimo, máximo y desviación estándar.
+mínimo, máximo y desviación estándar. Además, realizaremos un calentamiento previo
+que consiste en ejecutar la consulta antes de iniciar las mediciones reales
+con el fin de estabilizar el entorno de ejecución y evitar que los costes
+iniciales de arranque distorsionen los tiempos observados.
 
 Por otro lado, el módulo de métricas ejecuta cada consulta una vez
 y consulta la API REST local de la interfaz web de Spark para capturar
@@ -295,8 +356,160 @@ para poder justificar técnicamente cada cambio observado.
 \section{Evolución Incremental y Análisis de Mejoras}
 % ==============================================================================
 
+En esta sección se documenta la evolución paso a paso del procesamiento de las
+consultas $Q_1$--$Q_3$, partiendo de una línea base sin optimizar ($v_0$) e
+introduciendo mejoras incrementales ($v_1$--$v_5$) de forma aislada. En cada
+iteración se formulan las hipótesis de mejora, se analizan los cambios en el
+plan físico generado por Catalyst y se cuantifica su impacto mediante los
+tiempos de ejecución y las métricas internas capturadas en Spark.
+
 \subsection{v0 — Baseline inicial}
-% TODO: Implementación base (lectura CSV directa), tiempos observados, análisis del plan físico y cuellos de botella detectados.
+
+\subsubsection{Implementación base}
+
+La versión inicial ($v_0$) representa el enfoque directo habitual al comenzar
+a trabajar con Spark sobre ficheros planos. Tanto la tabla de transacciones
+como la de cuentas se cargan directamente desde disco en formato CSV mediante
+\texttt{spark.read.csv} con las opciones \texttt{header=True} e
+\texttt{inferSchema=True}. En el caso de transacciones, debido a la presencia
+de columnas homónimas (\texttt{Account}) en el fichero original, se aplica un
+renombrado posicional con \texttt{toDF} tras la lectura.
+
+En el plano lógico y físico, $v_0$ no incorpora ninguna optimización manual:
+no define un esquema explícito, no utiliza almacenamiento columnar, ejecuta
+el cruce de $Q_2$ sin sugerencias de difusión (\textit{broadcast}) y mantiene
+el particionado por defecto para las operaciones de ventana en $Q_3$.
+
+\subsubsection{Resultados experimentales en el conjunto \textit{Small} y \textit{Medium}}
+
+Los Cuadros~\ref{tab:v0_timings_small} y~\ref{tab:v0_metrics_small} resumen
+los tiempos obtenidos en el conjunto \textit{Small} (1 pasada de calentamiento
+y 5 pasadas medidas) y las métricas internas capturadas en una ejecución
+instrumentada independiente.
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_0$ sobre el conjunto \textit{Small} (1 \textit{warmup} + 5 pasadas).}
+\label{tab:v0_timings_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 11,70 & 10,21 & 20,86 & 14,29 & 24,89 & 4,12 \\
+$Q_2$ & 15,29 & 21,76 & 37,05 & 27,04 & 43,59 & 6,80 \\
+$Q_3$ & 6,25  & 15,62 & 21,94 & 21,80 & 22,16 & 0,14 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_0$ sobre el conjunto \textit{Small}.}
+\label{tab:v0_metrics_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 15 & 39  & 1 & 1361,78 & 0,15   & 0,09   & 0,00 & 2839 & 51,94 \\
+$Q_2$ & 35 & 134 & 4 & 1459,89 & 249,63 & 231,77 & 0,00 & 3936 & 75,55 \\
+$Q_3$ & 6  & 22  & 5 & 1361,78 & 244,93 & 489,85 & 0,00 & 2823 & 73,64 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+En el conjunto \textit{Medium}, no fue posible completar el \textit{benchmark} de tiempos (\textit{benchmark-timings}), ni siquiera asignando 6~GB de memoria al \textit{driver}. La ejecución abortó con un error fatal de la JVM (\texttt{SIGSEGV}, código de salida 134) en el método \texttt{DiskBlockObjectWriter.commitAndGet()}, encargado de confirmar y volcar a disco los bloques de \textit{shuffle}. Esto ocurre porque la presión acumulada de memoria, recolección de basura y escritura intensiva en disco durante las múltiples pasadas consecutivas (\textit{warmup} y pasadas medidas) provoca un fallo crítico en código nativo/compilado por JIT antes de finalizar la batería.
+
+No obstante, sí fue posible completar la ejecución instrumentada de una única pasada para capturar las métricas internas de Spark sobre \textit{Medium}, recogidas en el Cuadro~\ref{tab:v0_metrics_medium}.
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_0$ sobre el conjunto \textit{Medium}.}
+\label{tab:v0_metrics_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 15 & 191 & 1  & 8678,19 & 0,79    & 0,41    & 0,00   & 3391 & 118,06 \\
+$Q_2$ & 35 & 359 & 4  & 9094,16 & 1371,41 & 1291,80 & 0,00   & 4790 & 181,21 \\
+$Q_3$ & 6  & 120 & 27 & 8678,19 & 1499,98 & 2999,96 & 339,28 & 8290 & 287,01 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Análisis del plan físico y cuellos de botella}
+
+Al observar los resultados de los cuadros anteriores junto con la estructura de cada consulta, se aprecian claramente los principales cuellos de botella de esta versión inicial y cómo se agravan al escalar de \textit{Small} a \textit{Medium}. 
+En primer lugar, el uso de \texttt{inferSchema=True} obliga a Spark a leer el fichero CSV dos veces: una primera vez para deducir el tipo de cada columna y una segunda para ejecutar la consulta. Esto explica que el volumen de datos leídos en $Q_1$ y $Q_3$ alcance los 1361,78~MB en \textit{Small} y se dispare hasta los 8678,19~MB en \textit{Medium}, consumiendo una parte sustancial del tiempo total solo en la fase de carga.
+
+En cuanto al comportamiento individual de las consultas, 
+$Q_1$ es la más rápida y ligera con 51,94~s en \textit{Small} 
+y 118,06~s en \textit{Medium} en la ejecución instrumentada
+porque filtra los importes positivos desde el inicio y 
+realiza una preagregación local antes de intercambiar datos.
+Como solo agrupa por divisa y formato de pago, dos campos con 
+muy pocos valores distintos, el volumen de \textit{shuffle} 
+es prácticamente nulo incluso en \textit{Medium} donde
+encontramos 0,41~MB escritos y 0,79~MB leídos de \textit{shuffle}.
+
+Por el contrario, $Q_2$ presenta un coste elevado con 
+75,55~s en \textit{Small} y 181,21~s en \textit{Medium} 
+debido a que necesita cruzar la tabla de transacciones 
+consigo misma. Para resolver este cruce sin difusión, 
+Spark tiene que reorganizar y ordenar ambas copias de los 
+datos, lo que dispara el número de etapas a 35, 
+las tareas a 134 en \textit{Small} y 359 en \textit{Medium}, 
+el volumen de \textit{shuffle} a 1291,80~MB escritos y 
+1371,41~MB leídos en \textit{Medium}, y el tiempo de 
+recolección de basura a 4790~ms.
+
+Finalmente, aunque $Q_3$ no realiza ningún cruce, 
+su función de ventana exige agrupar todas las transacciones 
+por cuenta de origen y ordenarlas por fecha. 
+Esto genera una enorme presión de \textit{shuffle} donde vemos 
+489,85~MB escritos en \textit{Small} y 2999,96~MB escritos 
+en \textit{Medium}, donde la memoria resulta insuficiente 
+y se produce un desbordamiento a disco (\textit{spill}) 
+de 339,28~MB, además de un fuerte incremento del tiempo 
+de GC, 8290~ms, y del tiempo total que es 287,01~s.
+
+Cabe destacar que, aunque el equipo de pruebas dispone 
+de únicamente 4 hilos de ejecución, $Q_3$ utiliza 5 
+particiones en \textit{Small} y 27 en \textit{Medium}. 
+Esto se debe a que el número de particiones en Spark 
+no viene fijado por el número de hilos de CPU, sino 
+por el tamaño de los datos y la configuración de 
+particionado. Por un lado, Spark divide los ficheros 
+CSV de entrada en bloques según \texttt{spark.sql.files.maxPartitionBytes} 
+(128~MB por defecto); por otro, durante la fase 
+de \textit{shuffle} de la ventana, Spark genera
+por defecto 200 particiones iniciales y la ejecución 
+adaptativa de Spark fusiona dinámicamente las 
+200 particiones de \textit{shuffle} 
+en un número menor (5 o 27) acorde al tamaño real 
+de los datos intermedios. Los 4 hilos del procesador 
+simplemente van ejecutando estas 5 o 27 tareas en 
+oleadas concurrentes de 4 en 4.
+
+\subsubsection{Comportamiento y fallos de escalabilidad en \textit{Large}}
+
+Al ejecutar $v_0$ sobre el conjunto \textit{Large}, ninguna de las tres
+consultas logra completarse satisfactoriamente, poniendo de manifiesto las
+limitaciones críticas de la implementación inicial.
+
+Por un lado, $Q_1$ y $Q_2$ abortan con una excepción \texttt{CAST\_INVALID\_INPUT} al evaluar el filtro \texttt{Amount Paid > 0} (por ejemplo, al intentar convertir valores decimales como \texttt{'6794.63'} o \texttt{'87346.62'} de tipo \texttt{STRING} a \texttt{BIGINT}). La inferencia automática de esquemas sobre un CSV masivo deduce tipos erróneos o inconsistentes que rompen la ejecución.
+
+Por otro lado, al no incluir el filtro sobre \texttt{Amount Paid}, $Q_3$ supera la lectura inicial, pero falla durante la fase de escritura de \textit{shuffle} con el error \texttt{java.io.IOException: Disk quota exceeded}. El volumen de datos intermedios generados en disco supera la cuota disponible del sistema.
+
+Estos resultados motivan directamente el primer refinamiento ($v_1$), centrado
+en reemplazar la inferencia automática por un esquema explícito
+(\texttt{StructType}) que elimine la doble lectura del CSV y garantice la
+integridad de los tipos en cualquier escala.
 
 \subsection{v1 — Tipado explícito y esquema (\texttt{StructType})}
 % TODO: Cambios aplicados, hipótesis, comparativa frente a v0 y explicación del comportamiento en Spark.
