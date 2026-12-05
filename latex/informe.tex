@@ -87,10 +87,14 @@ Este \textit{dataset} resulta especialmente idóneo dado que reproduce la estruc
 relacional típica del dominio financiero separando transacciones y metadatos de cuentas;
 incorpora una etiqueta explícita de actividad ilícita (\texttt{Is Laundering})
 que da sentido analítico real a los filtros y agregaciones;
-y por ultimo, se puede obtener facilmente en distintos tramos de tamaño
-(\textit{Small}, \textit{Medium} y \textit{Large}), lo que permite estudiar
-de manera controlada cómo escalan tanto los tiempos de ejecución
-como el consumo de recursos a medida que crece el volumen de entrada.
+y por último, se distribuye en distintos tramos de tamaño,
+denominados \textit{Small}, \textit{Medium} y \textit{Large}.
+Aunque el conjunto \textit{Large} existe dentro de la colección,
+debido a las limitaciones de almacenamiento de nuestra máquina de pruebas
+no lo utilizaremos en el desarrollo experimental de este trabajo,
+centrándonos en \textit{Small} y \textit{Medium} para estudiar de manera
+controlada cómo escalan tanto los tiempos de ejecución como el consumo
+de recursos a medida que crece el volumen de entrada.
 
 \subsection{Objetivos del trabajo}
 
@@ -159,11 +163,17 @@ for Anti-Money Laundering (AML), publicado en Kaggle por Erik Altman
 \cite{ibm_aml}. Se trata de un \textit{dataset} sintético diseñado para
 reproducir transacciones financieras realistas entre cuentas bancarias,
 incluyendo operaciones legítimas y patrones etiquetados de blanqueo
-de capitales. Para este trabajo se utilizan las variantes de tamaño
-\textit{Small}, \textit{Medium} y \textit{Large} en su versión de alta
-incidencia ilícita (prefijo \texttt{HI}), empleando el conjunto \textit{Large}
-en la medida de lo posible, ya que en determinadas ejecuciones la máquina local
-no es capaz de asumir la carga de cómputo, memoria o disco necesaria.
+de capitales. Para este trabajo se parte de la familia de alta incidencia ilícita,
+identificada por el prefijo \texttt{HI}, que ofrece los volúmenes
+\textit{Small}, \textit{Medium} y \textit{Large}. Si bien el conjunto
+\textit{Large} existe y fue sometido a una prueba exploratoria inicial
+en la línea base, las limitaciones de nuestra máquina, concretamente la
+falta de espacio disponible en disco para absorber los ficheros temporales
+de \textit{shuffle} y desbordamiento generados por 16~GB de transacciones,
+impiden completar su procesamiento de forma fiable. Por este motivo,
+no utilizaremos el conjunto \textit{Large} en el resto del trabajo y
+restringiremos la evaluación comparativa a las variantes \textit{Small}
+y \textit{Medium}.
 
 Cada variante se compone de dos ficheros CSV diferenciados.
 El fichero de transacciones (\texttt{Trans}) recoge cada movimiento
@@ -203,11 +213,12 @@ Large  & \texttt{HI-Large\_accounts.csv}  & 141 MB  & 2\,126\,855 \\
 \subsection{Entorno de ejecución y configuración}
 
 Todas las pruebas experimentales se ejecutan en un entorno local
-controlado sobre sistema operativo Linux (kernel 7.2.13), equipado con
-un procesador Intel Core i7-5600U a 2,60 GHz de cuatro núcleos lógicos
-y 16 GiB de memoria RAM. En el plano software, el proyecto emplea
-Python 3.14.8, PySpark 4.3.0 \cite{spark_docs} y OpenJDK 17.0.21.1, 
-gestionando las dependencias de forma reproducible mediante \texttt{uv}.
+controlado sobre sistema operativo Linux, concretamente Fedora~42 con
+kernel 6.19.14, equipado con un procesador Intel Core i9-9900K a 3,60~GHz
+de ocho núcleos físicos y dieciséis hilos lógicos, junto con 16~GiB de
+memoria RAM. En el plano software, el proyecto emplea Python 3.14.0,
+PySpark 4.3.0 \cite{spark_docs} y OpenJDK 21.0.11, gestionando las
+dependencias de forma reproducible mediante \texttt{uv}.
 
 La sesión de Spark se inicializa con una configuración común para todas
 las versiones evaluadas. Se utiliza el modo local con todos los hilos
@@ -232,8 +243,8 @@ recursos asigna múltiples ejecutores repartidos entre distintos nodos
 definida; en cambio, al emplear el modo \texttt{local[*]}, toda la aplicación
 se ejecuta en una única máquina virtual de Java que actúa a la vez como
 \textit{driver} coordinador y como único ejecutor, lanzando tantos hilos de
-trabajo en paralelo como núcleos lógicos posee el procesador (cuatro en el
-equipo empleado).
+trabajo en paralelo como núcleos lógicos posee el procesador, dieciséis en el
+equipo empleado.
 
 Cada trabajo se descompone en etapas (\textit{stages}), que agrupan bloques
 de operaciones ejecutables en paralelo sin necesidad de redistribuir datos.
@@ -380,25 +391,25 @@ no define un esquema explícito, no utiliza almacenamiento columnar, ejecuta
 el cruce de $Q_2$ sin sugerencias de difusión (\textit{broadcast}) y mantiene
 el particionado por defecto para las operaciones de ventana en $Q_3$.
 
-\subsubsection{Resultados experimentales en el conjunto \textit{Small} y \textit{Medium}}
+\subsubsection{Resultados experimentales en los conjuntos \textit{Small} y \textit{Medium}}
 
 Los Cuadros~\ref{tab:v0_timings_small} y~\ref{tab:v0_metrics_small} resumen
-los tiempos obtenidos en el conjunto \textit{Small} (1 pasada de calentamiento
-y 5 pasadas medidas) y las métricas internas capturadas en una ejecución
-instrumentada independiente.
+los tiempos obtenidos en el conjunto \textit{Small}, medidos tras una pasada
+de calentamiento y cinco pasadas registradas, junto con las métricas internas
+capturadas en una ejecución instrumentada independiente.
 
 \begin{table}[H]
 \centering
-\caption{Tiempos de ejecución de $v_0$ sobre el conjunto \textit{Small} (1 \textit{warmup} + 5 pasadas).}
+\caption{Tiempos de ejecución de $v_0$ sobre el conjunto \textit{Small}, con 1 pasada de calentamiento y 5 medidas.}
 \label{tab:v0_timings_small}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrrr@{}}
 \toprule
-\textbf{Consulta} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
 \midrule
-$Q_1$ & 11,70 & 10,21 & 20,86 & 14,29 & 24,89 & 4,12 \\
-$Q_2$ & 15,29 & 21,76 & 37,05 & 27,04 & 43,59 & 6,80 \\
-$Q_3$ & 6,25  & 15,62 & 21,94 & 21,80 & 22,16 & 0,14 \\
+$Q_1$ & 10,49 & 4,48 & 3,80  & 8,24  & 8,04  & 8,74  & 0,30 \\
+$Q_2$ & 12,80 & 5,08 & 7,14  & 12,21 & 12,18 & 12,52 & 0,14 \\
+$Q_3$ & 16,12 & 4,71 & 11,35 & 16,00 & 15,87 & 16,55 & 0,27 \\
 \bottomrule
 \end{tabular}%
 }
@@ -413,17 +424,36 @@ $Q_3$ & 6,25  & 15,62 & 21,94 & 21,80 & 22,16 & 0,14 \\
 \toprule
 \textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
 \midrule
-$Q_1$ & 15 & 39  & 1 & 1361,78 & 0,15   & 0,09   & 0,00 & 2839 & 51,94 \\
-$Q_2$ & 35 & 134 & 4 & 1459,89 & 249,63 & 231,77 & 0,00 & 3936 & 75,55 \\
-$Q_3$ & 6  & 22  & 5 & 1361,78 & 244,93 & 489,85 & 0,00 & 2823 & 73,64 \\
+$Q_1$ & 15 & 135 & 1  & 1364,81 & 0,53   & 0,28   & 0,00 & 3738 & 15,81 \\
+$Q_2$ & 35 & 467 & 16 & 1463,79 & 258,28 & 237,68 & 0,00 & 6510 & 19,69 \\
+$Q_3$ & 6  & 82  & 17 & 1364,81 & 245,27 & 490,54 & 0,00 & 4137 & 21,69 \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
-En el conjunto \textit{Medium}, no fue posible completar el \textit{benchmark} de tiempos (\textit{benchmark-timings}), ni siquiera asignando 6~GB de memoria al \textit{driver}. La ejecución abortó con un error fatal de la JVM (\texttt{SIGSEGV}, código de salida 134) en el método \texttt{DiskBlockObjectWriter.commitAndGet()}, encargado de confirmar y volcar a disco los bloques de \textit{shuffle}. Esto ocurre porque la presión acumulada de memoria, recolección de basura y escritura intensiva en disco durante las múltiples pasadas consecutivas (\textit{warmup} y pasadas medidas) provoca un fallo crítico en código nativo/compilado por JIT antes de finalizar la batería.
+En el conjunto \textit{Medium}, la máquina permitió completar sin
+incidencias tanto la batería completa de tiempos como la ejecución instrumentada
+de métricas internas, sin producirse fallos de memoria ni caídas de la máquina
+virtual de Java. Los resultados obtenidos para este volumen se recogen en los
+Cuadros~\ref{tab:v0_timings_medium} y~\ref{tab:v0_metrics_medium}.
 
-No obstante, sí fue posible completar la ejecución instrumentada de una única pasada para capturar las métricas internas de Spark sobre \textit{Medium}, recogidas en el Cuadro~\ref{tab:v0_metrics_medium}.
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_0$ sobre el conjunto \textit{Medium}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v0_timings_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 55,36 & 29,00 & 24,25 & 53,58 & 52,27 & 54,21 & 0,76 \\
+$Q_2$ & 72,47 & 30,79 & 42,35 & 72,94 & 72,09 & 73,47 & 0,56 \\
+$Q_3$ & 99,75 & 29,16 & 69,99 & 98,80 & 97,26 & 99,44 & 0,89 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
 \begin{table}[H]
 \centering
@@ -434,9 +464,9 @@ No obstante, sí fue posible completar la ejecución instrumentada de una única
 \toprule
 \textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
 \midrule
-$Q_1$ & 15 & 191 & 1  & 8678,19 & 0,79    & 0,41    & 0,00   & 3391 & 118,06 \\
-$Q_2$ & 35 & 359 & 4  & 9094,16 & 1371,41 & 1291,80 & 0,00   & 4790 & 181,21 \\
-$Q_3$ & 6  & 120 & 27 & 8678,19 & 1499,98 & 2999,96 & 339,28 & 8290 & 287,01 \\
+$Q_1$ & 15 & 191 & 1  & 8678,19 & 0,79    & 0,41    & 0,00    & 9986  & 79,93  \\
+$Q_2$ & 35 & 613 & 17 & 9097,93 & 1377,55 & 1296,15 & 2634,04 & 13459 & 114,26 \\
+$Q_3$ & 6  & 120 & 27 & 8678,19 & 1499,98 & 2999,96 & 4627,46 & 15848 & 135,04 \\
 \bottomrule
 \end{tabular}%
 }
@@ -444,107 +474,142 @@ $Q_3$ & 6  & 120 & 27 & 8678,19 & 1499,98 & 2999,96 & 339,28 & 8290 & 287,01 \\
 
 \subsubsection{Análisis del plan físico y cuellos de botella}
 
-Al observar los resultados de los cuadros anteriores junto con la estructura de cada consulta, se aprecian claramente los principales cuellos de botella de esta versión inicial y cómo se agravan al escalar de \textit{Small} a \textit{Medium}. 
-En primer lugar, el uso de \texttt{inferSchema=True} obliga a Spark a leer el fichero CSV dos veces: una primera vez para deducir el tipo de cada columna y una segunda para ejecutar la consulta. Esto explica que el volumen de datos leídos en $Q_1$ y $Q_3$ alcance los 1361,78~MB en \textit{Small} y se dispare hasta los 8678,19~MB en \textit{Medium}, consumiendo una parte sustancial del tiempo total solo en la fase de carga.
+Al observar los resultados de los cuadros anteriores junto con la estructura de
+cada consulta, se aprecian claramente los principales cuellos de botella de esta
+versión inicial y cómo se agravan al escalar de \textit{Small} a \textit{Medium}.
+En primer lugar, el uso de \texttt{inferSchema=True} obliga a Spark a leer el
+fichero CSV dos veces, una primera vez para deducir el tipo de cada columna y
+una segunda para ejecutar la consulta. Esto explica que el volumen de datos
+leídos en $Q_1$ y $Q_3$ alcance los 1364,81~MB en \textit{Small} y se dispare
+hasta los 8678,19~MB en \textit{Medium}, mientras que $Q_2$, al incorporar
+además la tabla de cuentas, lee 1463,79~MB y 9097,93~MB respectivamente. Como
+consecuencia directa, la fase de carga consume por sí sola entre 4,48~s y 5,08~s
+en \textit{Small} y en torno a 29~s y 31~s en \textit{Medium}, representando
+más de la mitad del tiempo total en $Q_1$.
 
-En cuanto al comportamiento individual de las consultas, 
-$Q_1$ es la más rápida y ligera con 51,94~s en \textit{Small} 
-y 118,06~s en \textit{Medium} en la ejecución instrumentada
-porque filtra los importes positivos desde el inicio y 
-realiza una preagregación local antes de intercambiar datos.
-Como solo agrupa por divisa y formato de pago, dos campos con 
-muy pocos valores distintos, el volumen de \textit{shuffle} 
-es prácticamente nulo incluso en \textit{Medium} donde
-encontramos 0,41~MB escritos y 0,79~MB leídos de \textit{shuffle}.
+En cuanto al comportamiento individual de las consultas, $Q_1$ es la más rápida
+y ligera, con una mediana total de 8,24~s en \textit{Small} y 53,58~s en
+\textit{Medium}, y unos tiempos instrumentados de 15,81~s y 79,93~s
+respectivamente. Ello se debe a que filtra los importes positivos desde el inicio
+y realiza una preagregación local antes de intercambiar datos. Como solo agrupa
+por divisa y formato de pago, dos campos con muy pocos valores distintos, el
+volumen de \textit{shuffle} resulta prácticamente nulo incluso en
+\textit{Medium}, donde apenas se escriben 0,41~MB y se leen 0,79~MB de
+\textit{shuffle}, sin que se produzca desbordamiento a disco.
 
-Por el contrario, $Q_2$ presenta un coste elevado con 
-75,55~s en \textit{Small} y 181,21~s en \textit{Medium} 
-debido a que necesita cruzar la tabla de transacciones 
-consigo misma. Para resolver este cruce sin difusión, 
-Spark tiene que reorganizar y ordenar ambas copias de los 
-datos, lo que dispara el número de etapas a 35, 
-las tareas a 134 en \textit{Small} y 359 en \textit{Medium}, 
-el volumen de \textit{shuffle} a 1291,80~MB escritos y 
-1371,41~MB leídos en \textit{Medium}, y el tiempo de 
-recolección de basura a 4790~ms.
+Por el contrario, $Q_2$ presenta un coste notablemente superior, alcanzando
+12,21~s de mediana en \textit{Small} y 72,94~s en \textit{Medium}, con
+19,69~s y 114,26~s en la ejecución instrumentada. Esto ocurre porque necesita
+cruzar la tabla de transacciones con la de cuentas mediante un \textit{join}
+sin difusión, lo que obliga a Spark a reorganizar y ordenar ambos conjuntos de
+datos. Esta estrategia dispara el número de etapas a 35, eleva las tareas a
+467 en \textit{Small} y 613 en \textit{Medium}, e incrementa el volumen de
+\textit{shuffle} hasta 1296,15~MB escritos y 1377,55~MB leídos en
+\textit{Medium}. Aunque en \textit{Small} todo el procesamiento cabe en memoria
+con 0,00~MB de desbordamiento, en \textit{Medium} la presión sobre la RAM
+provoca un \textit{spill} a disco de 2634,04~MB y eleva el tiempo de
+recolección de basura hasta 13\,459~ms.
 
-Finalmente, aunque $Q_3$ no realiza ningún cruce, 
-su función de ventana exige agrupar todas las transacciones 
-por cuenta de origen y ordenarlas por fecha. 
-Esto genera una enorme presión de \textit{shuffle} donde vemos 
-489,85~MB escritos en \textit{Small} y 2999,96~MB escritos 
-en \textit{Medium}, donde la memoria resulta insuficiente 
-y se produce un desbordamiento a disco (\textit{spill}) 
-de 339,28~MB, además de un fuerte incremento del tiempo 
-de GC, 8290~ms, y del tiempo total que es 287,01~s.
+Finalmente, aunque $Q_3$ no realiza ningún cruce relacional, resulta la
+consulta más costosa de toda la batería, con una mediana de 16,00~s en
+\textit{Small} y 98,80~s en \textit{Medium}, y 21,69~s frente a 135,04~s en las
+métricas instrumentadas. Su función de ventana exige agrupar todas las
+transacciones por cuenta de origen y ordenarlas cronológicamente, lo que
+genera una enorme presión de \textit{shuffle}, alcanzando 490,54~MB escritos en
+\textit{Small} y 2999,96~MB escritos en \textit{Medium}. Al escalar a
+\textit{Medium}, la memoria resulta insuficiente para mantener las particiones
+ordenadas en RAM y se produce un desbordamiento a disco de 4627,46~MB, junto
+con el mayor tiempo de recolección de basura de todo el experimento, 15\,848~ms.
 
-Cabe destacar que, aunque el equipo de pruebas dispone 
-de únicamente 4 hilos de ejecución, $Q_3$ utiliza 5 
-particiones en \textit{Small} y 27 en \textit{Medium}. 
-Esto se debe a que el número de particiones en Spark 
-no viene fijado por el número de hilos de CPU, sino 
-por el tamaño de los datos y la configuración de 
-particionado. Por un lado, Spark divide los ficheros 
-CSV de entrada en bloques según \texttt{spark.sql.files.maxPartitionBytes} 
-(128~MB por defecto); por otro, durante la fase 
-de \textit{shuffle} de la ventana, Spark genera
-por defecto 200 particiones iniciales y la ejecución 
-adaptativa de Spark fusiona dinámicamente las 
-200 particiones de \textit{shuffle} 
-en un número menor (5 o 27) acorde al tamaño real 
-de los datos intermedios. Los 4 hilos del procesador 
-simplemente van ejecutando estas 5 o 27 tareas en 
-oleadas concurrentes de 4 en 4.
+Cabe destacar que, aunque el equipo de pruebas dispone de dieciséis hilos
+lógicos de ejecución, $Q_2$ utiliza 16 particiones finales en \textit{Small} y
+17 en \textit{Medium}, mientras que $Q_3$ emplea 17 particiones en
+\textit{Small} y 27 en \textit{Medium}. Esto se debe a que el número de
+particiones en Spark no viene fijado directamente por el número de hilos de
+CPU, sino por el tamaño de los datos y la configuración de particionado. Por un
+lado, Spark divide los ficheros CSV de entrada en bloques según el parámetro
+\texttt{spark.sql.files.maxPartitionBytes}, establecido en 128~MB por defecto;
+por otro, durante la fase de \textit{shuffle}, Spark genera inicialmente 200
+particiones y la ejecución adaptativa las fusiona de forma dinámica en un
+número menor acorde al volumen real de datos intermedios. Los dieciséis hilos
+lógicos del procesador van ejecutando estas tareas en oleadas concurrentes.
 
-\subsubsection{Comportamiento y fallos de escalabilidad en \textit{Large}}
+\subsubsection{Comportamiento en \textit{Large} y descarte por limitaciones de la máquina}
 
-Al ejecutar $v_0$ sobre el conjunto \textit{Large}, ninguna de las tres
-consultas logra completarse satisfactoriamente, poniendo de manifiesto las
-limitaciones críticas de la implementación inicial.
+Con el objetivo de comprobar hasta dónde escalaba la línea base en la nueva
+máquina, se realizó una ejecución exploratoria de $v_0$ sobre el conjunto
+\textit{Large}. A diferencia de los volúmenes anteriores, solo fue posible
+completar satisfactoriamente las dos primeras consultas, mientras que la tercera
+abortó por falta de espacio en disco. En concreto, $Q_1$ finalizó en 283,81~s,
+repartidos en 155,62~s de carga y 128,19~s de consulta, y $Q_2$ concluyó en
+355,03~s, con 156,94~s de carga y 198,09~s de consulta.
 
-Por un lado, $Q_1$ y $Q_2$ abortan con una excepción \texttt{CAST\_INVALID\_INPUT} al evaluar el filtro \texttt{Amount Paid > 0} (por ejemplo, al intentar convertir valores decimales como \texttt{'6794.63'} o \texttt{'87346.62'} de tipo \texttt{STRING} a \texttt{BIGINT}). La inferencia automática de esquemas sobre un CSV masivo deduce tipos erróneos o inconsistentes que rompen la ejecución.
+Por el contrario, $Q_3$ falló tras 345,77~s durante la fase de escritura de
+\textit{shuffle} en la etapa 34, dentro del método
+\texttt{BypassMergeSortShuffleWriter.write}, lanzando la excepción
+\texttt{java.io.IOException: No space left on device}. Al procesar casi ciento
+ochenta millones de transacciones sin tipado previo y tener que redistribuir y
+ordenar todos los registros por cuenta, el volumen de ficheros temporales de
+\textit{shuffle} y desbordamiento agota la capacidad de almacenamiento disponible
+en el equipo.
 
-Por otro lado, al no incluir el filtro sobre \texttt{Amount Paid}, $Q_3$ supera la lectura inicial, pero falla durante la fase de escritura de \textit{shuffle} con el error \texttt{java.io.IOException: Disk quota exceeded}. El volumen de datos intermedios generados en disco supera la cuota disponible del sistema.
+Este resultado evidencia una limitación física de nuestra máquina frente al
+tamaño del conjunto \textit{Large}. Aunque el dataset \textit{Large} existe
+dentro de la colección IBM AML, debido a esta restricción de almacenamiento no
+lo utilizaremos en el resto de nuestro trabajo, de modo que todas las
+optimizaciones incrementales y comparativas posteriores se desarrollarán
+exclusivamente sobre los conjuntos \textit{Small} y \textit{Medium}.
 
-Estos resultados motivan directamente el primer refinamiento ($v_1$), centrado
-en reemplazar la inferencia automática por un esquema explícito
-(\texttt{StructType}) que elimine la doble lectura del CSV y garantice la
-integridad de los tipos en cualquier escala.
+Estos hallazgos motivan directamente el primer refinamiento, denominado $v_1$,
+centrado en reemplazar la inferencia automática por un esquema explícito
+mediante \texttt{StructType} que elimine la doble lectura del CSV y reduzca de
+forma drástica tanto el volumen leído desde disco como el tiempo de carga
+inicial.
 
 \subsection{v1 — Tipado explícito y esquema (\texttt{StructType})}
 
 \subsubsection{Mejoras implementadas: definición de esquema explícito}
 
-Para resolver las limitaciones detectadas en $v_0$, la versión $v_1$ sustituye la inferencia automática de tipos (\texttt{inferSchema=True}) por la definición explícita del esquema de datos mediante \texttt{StructType} y \texttt{StructField} tanto para la tabla de transacciones como para la de cuentas. De este modo, Spark conoce de antemano el nombre y el tipo exacto de cada columna antes de iniciar la lectura de los ficheros CSV.
+Para resolver las limitaciones de lectura detectadas en $v_0$, la versión
+$v_1$ sustituye la inferencia automática de tipos mediante
+\texttt{inferSchema=True} por la definición explícita del esquema de datos con
+\texttt{StructType} y \texttt{StructField} tanto para la tabla de
+transacciones como para la de cuentas. De este modo, Spark conoce de antemano
+el nombre y el tipo exacto de cada columna antes de iniciar la lectura de los
+ficheros CSV.
 
-Con esta modificación se persiguen dos objetivos principales. 
-Por un lado, eliminar la doble lectura del CSV, ya que al
- prescindir de \texttt{inferSchema=True} Spark evita realizar 
- una pasada previa sobre los datos para deducir los tipos, reduciendo 
- el volumen total de lectura desde disco y el tiempo de carga inicial; 
- y por otro lado, garantizar la integridad de los tipos, evitando 
- errores de conversión o deducciones inconsistentes como los 
- fallos \texttt{CAST\_INVALID\_INPUT} observados en $v_0$ 
- sobre \textit{Large}. El resto de la arquitectura se mantiene 
- idéntica a $v_0$, con el fin de aislar el impacto exclusivo 
- del tipado explícito.
+Con esta modificación se persiguen dos objetivos principales. Por un lado,
+eliminar la doble lectura del CSV, ya que al prescindir de
+\texttt{inferSchema=True} Spark evita realizar una pasada previa sobre los datos
+para deducir los tipos, reduciendo el volumen total de lectura desde disco y el
+tiempo de carga inicial; y por otro lado, garantizar la integridad de los tipos
+desde el origen, evitando deducciones inconsistentes o conversiones erróneas
+durante la evaluación de las consultas. El resto de la arquitectura se mantiene
+idéntica a $v_0$, con el fin de aislar el impacto exclusivo del tipado
+explícito.
 
-\subsubsection{Resultados experimentales en el conjunto \textit{Small}}
+\subsubsection{Resultados experimentales en los conjuntos \textit{Small} y \textit{Medium}}
 
-Los Cuadros~\ref{tab:v1_timings_small} y~\ref{tab:v1_metrics_small} recogen los tiempos de ejecución (1 pasada de calentamiento y 5 pasadas medidas) y las métricas internas de Spark para $v_1$ sobre el conjunto \textit{Small}. Los resultados correspondientes a los conjuntos \textit{Medium} y \textit{Large} quedan pendientes de ejecución y se incorporarán en una fase posterior.
+Los Cuadros~\ref{tab:v1_timings_small} y~\ref{tab:v1_metrics_small} recogen los
+tiempos de ejecución, obtenidos tras una pasada de calentamiento y cinco
+pasadas registradas, junto con las métricas internas de Spark para $v_1$ sobre
+el conjunto \textit{Small}. De forma análoga, los
+Cuadros~\ref{tab:v1_timings_medium} y~\ref{tab:v1_metrics_medium} presentan
+los resultados correspondientes al conjunto \textit{Medium}, completando ambos
+volúmenes sin incidencias.
 
 \begin{table}[H]
 \centering
-\caption{Tiempos de ejecución de $v_1$ sobre el conjunto \textit{Small} (1 \textit{warmup} + 5 pasadas).}
+\caption{Tiempos de ejecución de $v_1$ sobre el conjunto \textit{Small}, con 1 pasada de calentamiento y 5 medidas.}
 \label{tab:v1_timings_small}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrrr@{}}
 \toprule
-\textbf{Consulta} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
 \midrule
-$Q_1$ & 0,06 & 7,66  & 7,72  & 7,41  & 8,49  & 0,40 \\
-$Q_2$ & 0,04 & 12,20 & 12,23 & 12,11 & 13,05 & 0,38 \\
-$Q_3$ & 0,01 & 19,49 & 19,50 & 19,41 & 21,51 & 1,04 \\
+$Q_1$ & 5,96  & 0,01 & 3,84  & 3,85  & 3,83  & 3,89  & 0,02 \\
+$Q_2$ & 7,39  & 0,02 & 6,97  & 7,00  & 6,93  & 7,12  & 0,08 \\
+$Q_3$ & 13,48 & 0,03 & 13,30 & 13,32 & 13,26 & 13,55 & 0,12 \\
 \bottomrule
 \end{tabular}%
 }
@@ -559,21 +624,144 @@ $Q_3$ & 0,01 & 19,49 & 19,50 & 19,41 & 21,51 & 1,04 \\
 \toprule
 \textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
 \midrule
-$Q_1$ & 13 & 34  & 1 & 907,81 & 0,15   & 0,09   & 0,00 & 760  & 19,13 \\
-$Q_2$ & 31 & 124 & 4 & 973,18 & 249,62 & 231,76 & 0,00 & 1068 & 30,56 \\
-$Q_3$ & 4  & 17  & 5 & 907,81 & 254,35 & 508,71 & 0,00 & 942  & 37,47 \\
+$Q_1$ & 13 & 118 & 1  & 909,83 & 0,53   & 0,28   & 0,00 & 1758 & 10,67 \\
+$Q_2$ & 31 & 440 & 16 & 975,78 & 258,28 & 237,68 & 0,00 & 6085 & 14,67 \\
+$Q_3$ & 4  & 65  & 17 & 909,83 & 254,68 & 509,37 & 0,00 & 3524 & 21,41 \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_1$ sobre el conjunto \textit{Medium}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v1_timings_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 25,85 & 0,02 & 23,78 & 23,80 & 23,35 & 24,22 & 0,39 \\
+$Q_2$ & 41,38 & 0,04 & 41,18 & 41,22 & 40,97 & 41,61 & 0,27 \\
+$Q_3$ & 79,67 & 0,02 & 80,20 & 80,24 & 79,73 & 82,18 & 1,01 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_1$ sobre el conjunto \textit{Medium}.}
+\label{tab:v1_metrics_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 13 & 167 & 1  & 5785,42 & 0,79    & 0,41    & 0,00   & 5733  & 51,42  \\
+$Q_2$ & 31 & 572 & 17 & 6065,20 & 1377,54 & 1296,15 & 251,69 & 10530 & 82,58  \\
+$Q_3$ & 4  & 97  & 28 & 5785,42 & 1559,75 & 3119,49 & 670,23 & 8905  & 128,62 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Nuevo intento de ejecución sobre el conjunto \textit{Large}}
+
+Con el fin de comprobar si la eliminación de la doble lectura permitía superar
+el bloqueo observado en $v_0$, se realizó un nuevo intento de ejecución de
+$v_1$ sobre el conjunto \textit{Large}. Tal como era previsible, la mejora del
+esquema explícito redujo drásticamente el tiempo de carga en las dos primeras
+consultas, completando $Q_1$ en 133,23~s, de los cuales apenas 0,67~s
+correspondieron a la carga y 132,56~s a la ejecución, y finalizando $Q_2$ en
+197,81~s, con 0,02~s de carga y 197,79~s de ejecución.
+
+Sin embargo, $Q_3$ volvió a abortar tras 251,94~s durante la fase de escritura
+de \textit{shuffle} en la etapa 26, dentro del método
+\texttt{BypassMergeSortShuffleWriter.write}, reproduciendo exactamente el mismo
+error \texttt{java.io.IOException: No space left on device} registrado en la
+línea base. Como se explicó anteriormente, el tipado explícito no reduce el
+volumen de datos intermedios que debe redistribuir la función de ventana, por
+lo que el espacio temporal disponible en la máquina sigue siendo insuficiente
+para completar $Q_3$ sobre \textit{Large}, confirmándose la decisión de excluir
+este volumen del resto de pruebas comparativas.
+
 \subsubsection{Comparativa frente a $v_0$ y relación con la mejora realizada}
 
-Al comparar los resultados de $v_1$ frente a $v_0$ en el conjunto \textit{Small}, se observa una mejora sustancial en las métricas directamente ligadas a la fase de lectura, mientras que los costes asociados al intercambio de datos permanecen prácticamente invariables. En primer lugar, el coste de carga (\textit{LoadMed}) prácticamente desaparece: el tiempo medio de carga pasa de 11,70~s a 0,06~s en $Q_1$, de 15,29~s a 0,04~s en $Q_2$ y de 6,25~s a 0,01~s en $Q_3$, ya que al proporcionar el esquema de forma explícita, \texttt{spark.read.csv} deja de lanzar trabajos previos de inspección y se limita a registrar los metadatos de forma perezosa.
+Al comparar los resultados de $v_1$ frente a $v_0$ tanto en \textit{Small}
+como en \textit{Medium}, se observa una mejora sustancial en todas las métricas
+ligadas directamente a la fase de lectura. En primer lugar, el coste de carga
+prácticamente desaparece en ambos volúmenes: en \textit{Small}, la mediana de
+carga pasa de 4,48~s a 0,01~s en $Q_1$, de 5,08~s a 0,02~s en $Q_2$ y de 4,71~s
+a 0,03~s en $Q_3$; mientras que en \textit{Medium} desciende desde unos 29~s y
+31~s hasta valores residuales de entre 0,02~s y 0,04~s. Al proporcionar el
+esquema de forma explícita, \texttt{spark.read.csv} deja de lanzar trabajos
+previos de inspección y se limita a registrar los metadatos de manera perezosa.
 
-Asimismo, se produce una notable reducción del volumen de lectura y del número de etapas. El volumen leído desde disco (\textit{Read}) desciende aproximadamente un 33\,\% en las tres consultas (de 1361,78~MB a 907,81~MB en $Q_1$ y $Q_3$, y de 1459,89~MB a 973,18~MB en $Q_2$), y se reducen ligeramente las etapas y tareas ($Q_1$ pasa de 15 a 13 \textit{stages}; $Q_2$ de 35 a 31; y $Q_3$ de 6 a 4) al eliminarse las fases dedicadas a inferir el esquema. Como consecuencia directa, el tiempo total mediano (\textit{TotMed}) se reduce en un 63\,\% en $Q_1$ (de 20,86~s a 7,72~s) y en un 67\,\% en $Q_2$ (de 37,05~s a 12,23~s), mientras que en la ejecución instrumentada tanto el tiempo total como el tiempo de recolección de basura (\textit{GC}) caen a menos de la mitad en las tres consultas (por ejemplo, el \textit{GC} baja de 2839~ms a 760~ms en $Q_1$ y de 3936~ms a 1068~ms en $Q_2$).
+Asimismo, se produce una reducción uniforme de aproximadamente un 33\,\% en el
+volumen leído desde disco en las tres consultas y en ambos tamaños. En
+\textit{Small}, las lecturas bajan de 1364,81~MB a 909,83~MB en $Q_1$ y $Q_3$,
+y de 1463,79~MB a 975,78~MB en $Q_2$; en \textit{Medium}, descienden de
+8678,19~MB a 5785,42~MB en $Q_1$ y $Q_3$, y de 9097,93~MB a 6065,20~MB en
+$Q_2$. De igual modo, al suprimir las etapas dedicadas a inferir tipos, $Q_1$
+pasa de 15 a 13 etapas, $Q_2$ de 35 a 31, y $Q_3$ de 6 a 4, reduciendo también
+el número total de tareas ejecutadas.
 
-Por el contrario, el volumen de datos intercambiados (\textit{ShufR} y \textit{ShufW}) y el número de particiones finales (\textit{Parts}) se mantienen prácticamente idénticos respecto a $v_0$ ($Q_2$ sigue moviendo ~250~MB de lectura y ~232~MB de escritura en \textit{shuffle}; $Q_3$ mantiene 5 particiones con 254,35~MB leídos y 508,71~MB escritos). Esto explica que $Q_3$ experimente la menor mejora relativa en \textit{TotMed} (de 21,94~s a 19,50~s, apenas un 11\,\%): aunque se elimina el coste de carga inicial, su cuello de botella principal sigue siendo el \textit{shuffle} y la ordenación exigidos por la función de ventana, aspectos que no se ven alterados por el tipado explícito y que deberán abordarse en versiones posteriores ($v_2$--$v_5$).
+Como consecuencia directa de eliminar la doble lectura, la mediana de tiempo
+total mejora de forma muy notable en $Q_1$ y $Q_2$. En \textit{Small}, $Q_1$
+pasa de 8,24~s a 3,85~s, lo que supone una reducción del 53\,\%, y $Q_2$ baja
+de 12,21~s a 7,00~s, equivalente a un 43\,\% menos. En \textit{Medium}, la
+ganancia relativa es prácticamente idéntica, cayendo $Q_1$ de 53,58~s a 23,80~s,
+un 56\,\% menos, y $Q_2$ de 72,94~s a 41,22~s, un 43\,\% menos. Además, en
+\textit{Medium} el tipado explícito reduce drásticamente el desbordamiento a
+disco, que baja de 2634,04~MB a 251,69~MB en $Q_2$ y de 4627,46~MB a 670,23~MB
+en $Q_3$, aliviando también el tiempo de recolección de basura en las tres
+consultas.
+
+Por el contrario, el volumen de datos intercambiados en \textit{shuffle} y el
+número de particiones finales apenas varían respecto a $v_0$: $Q_2$ sigue
+moviendo en torno a 258~MB leídos y 238~MB escritos en \textit{Small}, y
+1378~MB leídos y 1296~MB escritos en \textit{Medium}; mientras que $Q_3$
+mantiene un intercambio muy elevado, con 509,37~MB escritos en \textit{Small} y
+3119,49~MB escritos en \textit{Medium} repartidos en 17 y 28 particiones
+respectivamente. Esto explica que $Q_3$ registre la menor mejora relativa en
+tiempo total mediano, pasando de 16,00~s a 13,32~s en \textit{Small}, un 17\,\%
+menos, y de 98,80~s a 80,24~s en \textit{Medium}, un 19\,\% menos. Aunque se
+elimina el coste de carga inicial, el cuello de botella de $Q_3$ continúa
+siendo el \textit{shuffle} y la ordenación de la ventana, además de que la
+lectura en formato CSV sigue obligando a parsear texto fila a fila sin poder
+descartar columnas innecesarias, aspectos que se abordarán a partir de $v_2$.
+
+\subsubsection{Utilidad demostrada del tipado explícito y esquema}
+
+A la vista de los resultados comparativos entre $v_1$ y $v_0$, la definición de
+un esquema explícito mediante \texttt{StructType} demuestra ser una mejora
+altamente efectiva, aunque con un ámbito de acción muy delimitado dentro del
+ciclo de vida de la consulta. En primer lugar, su impacto recae de forma
+directa sobre la fase de carga y lectura inicial, ya que suprime la pasada
+previa de inspección de tipos que impone \texttt{inferSchema=True}. Esto
+reduce el tiempo de carga a valores prácticamente nulos, inferiores a cuatro
+centésimas de segundo, recorta en aproximadamente un tercio el volumen total
+leído desde disco y elimina entre dos y cuatro etapas del plan de ejecución.
+
+En segundo lugar, el tipado explícito repercute positivamente en la eficiencia
+de memoria y en la robustez del procesamiento al escalar a volúmenes mayores.
+Al conocer los tipos exactos desde el inicio, Spark evita inferencias
+heurísticas propensas a error y reduce la presión sobre el \textit{heap}, lo
+que en \textit{Medium} se traduce en una caída sustancial del tiempo de
+recolección de basura y en una reducción de entre el 85\,\% y el 90\,\% del
+desbordamiento a disco en $Q_2$ y $Q_3$.
+
+Por el contrario, los datos demuestran que esta optimización no altera el núcleo
+computacional de la consulta ni la comunicación entre particiones. Los tiempos
+medidos exclusivamente en la fase de ejecución apenas varían en $Q_1$ y $Q_2$,
+y el volumen de datos intercambiados en \textit{shuffle} permanece casi intacto
+en todas las consultas. En definitiva, el esquema explícito optimiza la entrada
+de datos y estabiliza el uso de memoria, logrando mejoras totales cercanas al
+55\,\% en consultas ligeras de agregación y al 43\,\% en cruces, pero resulta
+insuficiente por sí solo cuando el cuello de botella reside en la lectura fila
+a fila del CSV o en operaciones intensivas de \textit{shuffle} y ordenación
+como las de $Q_3$.
 
 \subsection{v2 — Almacenamiento columnar en Parquet}
 % TODO: Conversión CSV -> Parquet (tiempo separado), tamaño en disco, column pruning, lectura selectiva y comparativa frente a v1.
@@ -582,7 +770,7 @@ Por el contrario, el volumen de datos intercambiados (\textit{ShufR} y \textit{S
 % TODO: Comparativa join antes vs. join después de agregar, uso de broadcast(), impacto en shuffle y planes de ejecución.
 
 \subsection{v4 — Particionado y control de \textit{shuffle}}
-% TODO: Ajuste de spark.sql.shuffle.partitions, repartition/coalesce, análisis de paralelismo, shuffle read/write y escalabilidad (Small/Medium/Large).
+% TODO: Ajuste de spark.sql.shuffle.partitions, repartition/coalesce, análisis de paralelismo, shuffle read/write y escalabilidad (Small y Medium).
 
 \subsection{v5 — Optimización de funciones de ventana (\texttt{Window})}
 % TODO: Refinamiento de partitionBy, orderBy y marcos (rowsBetween/rangeBetween) en Q3, impacto en ordenación y shuffle.
@@ -595,7 +783,7 @@ Por el contrario, el volumen de datos intercambiados (\textit{ShufR} y \textit{S
 % TODO: Tabla resumen y/o gráfica comparativa por consulta y tamaño de dataset.
 
 \subsection{Análisis de escalabilidad y recursos}
-% TODO: Comportamiento al crecer el volumen de datos (Small -> Medium -> Large), shuffle, memoria y límites del entorno.
+% TODO: Comportamiento al crecer el volumen de datos (Small -> Medium), shuffle, memoria y límites del entorno.
 
 \subsection{Lecciones aprendidas sobre el motor de Spark}
 % TODO: Síntesis de por qué cada optimización tuvo (o no) el impacto esperado.
