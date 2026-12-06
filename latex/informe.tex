@@ -44,7 +44,24 @@
 \thispagestyle{empty}
 
 \begin{abstract}
-% TODO: Breve resumen del trabajo, objetivo, metodología y principales hallazgos.
+Este trabajo presenta un estudio experimental e incremental sobre el rendimiento
+de Apache Spark empleando la API de DataFrames y Spark SQL sobre el conjunto
+de datos IBM Transactions for Anti-Money Laundering, conocido como IBM AML. A
+partir de un núcleo fijo de tres consultas analíticas orientadas a filtrado y
+agregación, enriquecimiento relacional mediante \textit{joins} y análisis
+secuencial con funciones de ventana, se evalúan seis versiones progresivas
+desde $v_0$ hasta $v_5$ sobre los volúmenes \textit{Small} y \textit{Medium} en
+un entorno local reproducible. La metodología combina la medición estadística
+de tiempos de carga y ejecución con la inspección de planes físicos y métricas
+internas de \textit{shuffle}, desbordamiento a disco y recolección de basura.
+Los resultados demuestran que la aplicación conjunta de esquema explícito,
+almacenamiento columnar en Parquet, preagregación previa al cruce con
+\textit{broadcast}, ajuste adaptativo del particionado y poda temprana de
+columnas bajo marcos \texttt{RowFrame} alcanza aceleraciones de hasta
+15,60$\times$ en $Q_1$, 6,41$\times$ en $Q_2$ y 3,61$\times$ en $Q_3$, además
+de reducir la presión sobre memoria y almacenamiento temporal hasta desbloquear
+la ejecución completa del conjunto \textit{Large} en una máquina de 16~GiB de
+RAM.
 \end{abstract}
 
 \newpage
@@ -213,8 +230,8 @@ Large  & \texttt{HI-Large\_accounts.csv}  & 141 MB  & 2\,126\,855 \\
 \subsection{Formato columnar Apache Parquet y su uso en el proyecto}
 
 Apache Parquet es un formato de almacenamiento columnar de código abierto
-diseñado para el ecosistema de procesamiento distribuido de datos
-\cite{parquet_docs}. A diferencia de los ficheros de texto plano orientados a
+diseñado para el ecosistema de procesamiento distribuido de datos.
+A diferencia de los ficheros de texto plano orientados a
 filas como CSV, donde todos los campos de un registro se almacenan de forma
 contigua como cadenas de caracteres, Parquet agrupa los datos por columnas.
 Internamente, cada fichero se divide en bloques horizontales denominados
@@ -266,7 +283,7 @@ controlado sobre sistema operativo Linux, concretamente Fedora~42 con
 kernel 6.19.14, equipado con un procesador Intel Core i9-9900K a 3,60~GHz
 de ocho núcleos físicos y dieciséis hilos lógicos, junto con 16~GiB de
 memoria RAM. En el plano software, el proyecto emplea Python 3.14.0,
-PySpark 4.3.0 \cite{spark_docs} y OpenJDK 21.0.11, gestionando las
+PySpark 4.3.0 y OpenJDK 21.0.11, gestionando las
 dependencias de forma reproducible mediante \texttt{uv}.
 
 La sesión de Spark se inicializa con una configuración común para todas
@@ -363,7 +380,7 @@ el impacto de reordenar el \textit{join} y aplicar estrategias de difusión.
 \subsubsection{Q3: Análisis temporal y de secuencia con \texttt{Window}}
 
 La tercera consulta aborda el análisis secuencial por cuenta mediante
-funciones de ventana \cite{armbrust2015}. Se define una partición
+funciones de ventana. Se define una partición
 por cuenta emisora (\texttt{From Account}) ordenada cronológicamente por
 \texttt{Timestamp}, junto con una ventana móvil acotada a las cinco
 operaciones más recientes mediante \texttt{rowsBetween(-4, 0)}.
@@ -2096,6 +2113,27 @@ personas.
 \section{Conclusiones}
 % ==============================================================================
 
+El estudio experimental desarrollado confirma que la optimización de cargas
+analíticas en Apache Spark depende ante todo de comprender cómo se traducen las
+transformaciones declarativas al plan físico de ejecución. Partiendo de una
+línea base medible en $v_0$, la aplicación incremental de seis versiones sobre
+un conjunto estable de consultas permitió alcanzar reducciones de tiempo de
+entre el 70,2\,\% y el 93,6\,\% en los volúmenes \textit{Small} y
+\textit{Medium}, cumpliendo tanto el objetivo de mejorar el rendimiento como el
+de explicar el porqué técnico de cada avance mediante planes físicos y métricas
+internas.
+
+Los resultados ponen de manifiesto que las ganancias más significativas no
+provienen de ajustes aislados, sino de atacar el cuello de botella dominante en
+cada patrón de consulta. El esquema explícito con \texttt{StructType} y el
+almacenamiento columnar en Parquet transformaron las consultas dominadas por
+lectura y análisis sintáctico, la preagregación combinada con
+\textit{broadcast} eliminó el \textit{shuffle} masivo en los cruces
+relacionales, y la poda de columnas junto con la unificación de marcos
+\texttt{RowFrame} y la gestión adaptativa de particiones redujo en dos tercios
+el intercambio de datos en funciones de ventana, haciendo posible completar el
+conjunto \textit{Large} dentro de las limitaciones físicas del equipo local.
+
 % ==============================================================================
 % Referencias
 % ==============================================================================
@@ -2106,28 +2144,6 @@ E. Altman,
 \textit{IBM Transactions for Anti-Money Laundering (AML)},
 Kaggle Dataset, 2023.
 Disponible en: \url{https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml}.
-
-\bibitem{spark_docs}
-Apache Software Foundation,
-\textit{Apache Spark Documentation: Spark SQL, DataFrames and Datasets Guide},
-2025.
-Disponible en: \url{https://spark.apache.org/docs/latest/sql-programming-guide.html}.
-
-\bibitem{armbrust2015}
-M. Armbrust, R. S. Xin, C. Lian, Y. Huai, D. Liu, J. K. Bradley, X. Meng, T. Kaftan, M. J. Franklin, A. Ghodsi y M. Zaharia,
-\textit{Spark SQL: Relational Data Processing in Spark},
-Proceedings of the 2015 ACM SIGMOD International Conference on Management of Data, págs. 1383--1394, 2015.
-
-\bibitem{zaharia2016}
-M. Zaharia, R. S. Xin, P. Wendell, T. Das, M. Armbrust, A. Dave, X. Meng, J. Rosen, S. Venkataraman, M. J. Franklin, A. Ghodsi, J. Gonzalez, S. Shenker e I. Stoica,
-\textit{Apache Spark: A Unified Engine for Big Data Processing},
-Communications of the ACM, vol. 59, n.º 11, págs. 56--65, 2016.
-
-\bibitem{parquet_docs}
-Apache Software Foundation,
-\textit{Apache Parquet Documentation},
-2025.
-Disponible en: \url{https://parquet.apache.org/docs/}.
 
 \end{thebibliography}
 
