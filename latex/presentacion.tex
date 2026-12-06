@@ -1,0 +1,573 @@
+\documentclass[11pt]{article}
+
+% --- Geometría panorámica 16:9 ---
+\usepackage[
+    paperwidth=25.4cm,
+    paperheight=14.2875cm,
+    margin=0pt
+]{geometry}
+
+% --- Codificación, idioma y tipografía limpia ---
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage[scaled=0.95]{helvet}
+\renewcommand{\familydefault}{\sfdefault}
+
+% --- Gráficos, imágenes, tablas, matemáticas y enlaces ---
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, calc}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{amsmath}
+\usepackage[colorlinks=true, linkcolor=SparkBlue, urlcolor=SparkBlue]{hyperref}
+
+% --- Paleta de colores ---
+\definecolor{SparkNavy}{HTML}{1B2A4A}
+\definecolor{SparkOrange}{HTML}{E25A1C}
+\definecolor{SparkBlue}{HTML}{2B6CB0}
+\definecolor{SparkGreen}{HTML}{276749}
+\definecolor{BgGray}{HTML}{F8FAFC}
+\definecolor{RuleGray}{HTML}{CBD5E0}
+\definecolor{TextDark}{HTML}{1A202C}
+\definecolor{TextGray}{HTML}{4A5568}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+
+% --- Entorno para diapositiva estándar (sin contador de páginas) ---
+\newenvironment{slide}[2][]{%
+    \newpage
+    \begin{tikzpicture}[remember picture, overlay]
+        % Fondo
+        \fill[BgGray] (current page.south west) rectangle (current page.north east);
+        % Cabecera
+        \fill[SparkNavy] (current page.north west) rectangle ($(current page.north east)+(0,-1.85cm)$);
+        \fill[SparkOrange] ($(current page.north west)+(0,-1.85cm)$) rectangle ($(current page.north east)+(0,-1.94cm)$);
+        % Texto cabecera
+        \node[anchor=west, text=SparkOrange!75!white, font=\footnotesize\bfseries]
+            at ($(current page.north west)+(1.1cm,-0.52cm)$) {\MakeUppercase{#1}};
+        \node[anchor=west, text=white, font=\Large\bfseries]
+            at ($(current page.north west)+(1.1cm,-1.22cm)$) {#2};
+        % Pie de página
+        \draw[RuleGray, line width=0.5pt]
+            ($(current page.south west)+(1.1cm,0.85cm)$) -- ($(current page.south east)+(-1.1cm,0.85cm)$);
+        \node[anchor=west, text=TextGray, font=\scriptsize]
+            at ($(current page.south west)+(1.1cm,0.45cm)$)
+            {Procesamiento Escalable de Datos con Apache Spark sobre IBM AML};
+        \node[anchor=east, text=TextGray, font=\scriptsize]
+            at ($(current page.south east)+(-1.1cm,0.45cm)$)
+            {Jaime Ezequiel Rodríguez Rodríguez};
+    \end{tikzpicture}%
+    \null\vspace{2.35cm}\par\noindent%
+    \hspace*{1.1cm}%
+    \begin{minipage}[t]{23.2cm}%
+    \color{TextDark}%
+}{%
+    \end{minipage}%
+}
+
+% --- Bloque de sección abierto (sin recuadro) ---
+\newcommand{\secblock}[2]{%
+    {\color{SparkNavy}\bfseries\large #1}\\[0.1cm]
+    {\color{SparkOrange}\rule{2.2cm}{1.2pt}}\\[0.22cm]
+    {\color{TextDark}\normalsize #2}%
+}
+
+% --- Badge de versión ---
+\newcommand{\vbadge}[2][SparkNavy]{%
+    \begingroup
+    \setlength{\fboxsep}{3pt}%
+    \colorbox{#1}{\textcolor{white}{\scriptsize\bfseries\,#2\,}}%
+    \endgroup
+}
+
+\begin{document}
+
+% ==============================================================================
+% SLIDE 1: PORTADA
+% ==============================================================================
+\begin{tikzpicture}[remember picture, overlay]
+    \fill[SparkNavy] (current page.south west) rectangle (current page.north east);
+
+    \node[anchor=center, text=white, font=\fontsize{27}{33}\selectfont\bfseries, text width=20cm, align=center]
+        at ($(current page.center)+(0,1.6cm)$)
+        {Procesamiento Escalable de Datos con Apache Spark};
+    \node[anchor=center, text=white!80!SparkBlue, font=\Large, text width=19cm, align=center]
+        at ($(current page.center)+(0,-0.4cm)$)
+        {Estudio experimental e incremental sobre el \textit{dataset} IBM AML ($v_0$--$v_5$)};
+    \node[anchor=center, text=white!90!gray, font=\large\bfseries, align=center]
+        at ($(current page.center)+(0,-2.6cm)$)
+        {Jaime Ezequiel Rodríguez Rodríguez};
+\end{tikzpicture}
+
+% ==============================================================================
+% SLIDE 2: CONTEXTO DEL PROYECTO (LOGO SPARK CENTRADO)
+% ==============================================================================
+\begin{slide}[1. Introducción y Justificación]{Contexto del proyecto}
+    \vspace*{1.6cm}
+    \begin{center}
+        \includegraphics[width=10.5cm]{images/Apache_Spark_logo.png}
+    \end{center}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 3: OBJETIVOS DEL TRABAJO
+% ==============================================================================
+\begin{slide}[1. Introducción y Justificación]{Objetivos del trabajo}
+    \vspace{0.3cm}
+    \secblock{Metas principales del estudio}{%
+        \large
+        \begin{enumerate}[leftmargin=1.5em, itemsep=0.45cm]
+            \item Diseñar y evaluar tres consultas analíticas ($Q_1$--$Q_3$) sobre una línea base medible ($v_0$).
+            \item Aplicar mejoras progresivas y cuantificar su impacto en tiempos y recursos.
+            \item Evaluar cada mejora midiendo el coste temporal y métricas internas (\textit{shuffle}, lectura, \textit{spill} y GC), y cómo responde el sistema al escalado cuando pasamos del tamaño del dataset \textit{Small} a \textit{Medium} y desbloquear \textit{Large}.
+        \end{enumerate}
+    }
+\end{slide}
+
+% ==============================================================================
+% SLIDE 4: DATASET IBM AML Y ENTORNO EXPERIMENTAL
+% ==============================================================================
+\begin{slide}[2. Fuentes de Datos y Entorno]{Dataset IBM AML y entorno de ejecución}
+    \secblock{Dataset IBM Transactions for Anti-Money Laundering (AML)}{%
+        \begin{center}
+        \small
+        \begin{tabular}{@{}llrr@{}}
+            \toprule
+            \textbf{Variante} & \textbf{Ficheros CSV} & \textbf{Tamaño en disco} & \textbf{Registros (sin cabecera)} \\
+            \midrule
+            Small  & \texttt{Trans.csv} / \texttt{accounts.csv} & 454 MB / 33 MB  & 5\,078\,345 / 518\,581 \\
+            Medium & \texttt{Trans.csv} / \texttt{accounts.csv} & 2,9 GB / 139 MB & 31\,898\,238 / 2\,087\,786 \\
+            Large  & \texttt{Trans.csv} / \texttt{accounts.csv} & 16 GB / 141 MB  & 179\,702\,229 / 2\,126\,855 \\
+            \bottomrule
+        \end{tabular}
+        \end{center}
+    }
+    \vspace{0.5cm}
+
+    \secblock{Entorno Hardware y Software}{%
+        \normalsize
+        \begin{itemize}[leftmargin=1.2em, itemsep=0.22cm]
+            \item \textbf{CPU:} Intel Core i9-9900K (8 núcleos / 16 hilos, 3,60 GHz).
+            \item \textbf{RAM:} 16 GiB.
+            \item \textbf{Software:} Python 3.14, Spark 4.3, Java 21.
+        \end{itemize}
+    }
+\end{slide}
+
+% ==============================================================================
+% SLIDE 5: CONSULTAS Q1-Q3 Y METODOLOGÍA
+% ==============================================================================
+\begin{slide}[2. Diseño Experimental]{Consultas ($Q_1$--$Q_3$) y metodología de evaluación}
+    \begin{minipage}[t]{7.3cm}
+        \secblock{\vbadge[SparkBlue]{Q1} Filtrado y Agregación}{%
+            \small
+            \begin{itemize}[leftmargin=1em, itemsep=0.16cm]
+                \item Filtra \texttt{Amount Paid > 0}.
+                \item Agrupa por divisa y formato de pago.
+                \item Calcula total pagado, media por pago y casos de blanqueo totales.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{7.3cm}
+        \secblock{\vbadge[SparkOrange]{Q2} Join con Cuentas}{%
+            \small
+            \begin{itemize}[leftmargin=1em, itemsep=0.16cm]
+                \item \textit{Inner join} entre transacciones y cuentas.
+                \item Agrupa por banco y entidad titular.
+                \item Cuenta el numero de transacciones, el total pagado, 
+                el numero de blanqueos y ordena por volumen pagado.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{7.3cm}
+        \secblock{\vbadge[SparkNavy]{Q3} Análisis con Window}{%
+            \small
+            \begin{itemize}[leftmargin=1em, itemsep=0.16cm]
+                \item Partición por \texttt{From Account}, orden por \texttt{Timestamp}.
+                \item Diferencia con el pago previo, gasto acumulado y media móvil de gasto (\texttt{rowsBetween(-4, 0)}).
+            \end{itemize}
+        }
+    \end{minipage}
+
+    \vspace{0.7cm}
+    \secblock{Metodología de medición (\texttt{BaseQuery} + sumidero \texttt{noop})}{%
+        \small
+        \begin{itemize}[leftmargin=1.2em, itemsep=0.15cm]
+            \item \textbf{Tiempos:} 1 pasada de calentamiento + 5 pasadas medidas limpiando caché $\to$ mediana de carga, ejecución y total.
+            \item \textbf{Métricas internas:} captura vía API REST de Spark UI (particiones, lectura en disco, \textit{Shuffle}, \textit{Spill} y GC).
+        \end{itemize}
+    }
+\end{slide}
+
+% ==============================================================================
+% SLIDE 6: HOJA DE RUTA INCREMENTAL V0 -> V5
+% ==============================================================================
+\begin{slide}[3. Evolución Incremental]{Hoja de ruta de optimización ($v_0 \to v_5$)}
+    \vspace{0.5cm}
+    \begin{center}
+    \begin{tikzpicture}[
+        node distance=0.35cm,
+        stepnode/.style={
+            text width=3.15cm, align=left, anchor=north, font=\small
+        },
+        arr/.style={-{Stealth[length=2.2mm]}, SparkOrange, line width=1.4pt}
+    ]
+        \node[stepnode] (v0) at (0,0) {
+            \vbadge[TextGray]{v0} \textbf{Baseline}\\[0.25cm]
+            \scriptsize
+            CSV con \texttt{inferSchema}.\\
+            \texttt{SortMergeJoin}.\\
+            200 particiones.\\
+            Doble lectura y \textit{spill}.
+        };
+        \node[stepnode] (v1) at (3.85,0) {
+            \vbadge[SparkBlue]{v1} \textbf{Esquema}\\[0.25cm]
+            \scriptsize
+            \texttt{StructType} explícito.\\
+            \texttt{timestampFormat}.\\
+            Elimina el trabajo previo de inferencia.
+        };
+        \node[stepnode] (v2) at (7.70,0) {
+            \vbadge[SparkBlue]{v2} \textbf{Parquet}\\[0.25cm]
+            \scriptsize
+            Formato columnar + Snappy ($\sim$3,6$\times$).\\
+            \texttt{BatchedScan} y poda de columnas.
+        };
+        \node[stepnode] (v3) at (11.55,0) {
+            \vbadge[SparkOrange]{v3} \textbf{Joins}\\[0.25cm]
+            \scriptsize
+            Pre-agregación en $Q_2$.\\
+            \texttt{broadcast(accounts)}.\\
+            \texttt{BroadcastHashJoin}.
+        };
+        \node[stepnode] (v4) at (15.40,0) {
+            \vbadge[SparkOrange]{v4} \textbf{Shuffle/AQE}\\[0.25cm]
+            \scriptsize
+            Particiones: 32 / 64 / 128.\\
+            AQE + bloque 32 MB.\\
+            \texttt{repartition} en $Q_3$.
+        };
+        \node[stepnode] (v5) at (19.25,0) {
+            \vbadge[SparkGreen]{v5} \textbf{Window}\\[0.25cm]
+            \scriptsize
+            Poda temprana en $Q_3$.\\
+            Marcos \texttt{RowFrame}.\\
+            \textbf{Desbloquea \textit{Large}.}
+        };
+
+        \draw[RuleGray, line width=1.5pt] (-0.2, 0.45) -- (21.4, 0.45);
+        \foreach \x in {0.4, 4.25, 8.1, 11.95, 15.8, 19.65} {
+            \fill[SparkOrange] (\x, 0.45) circle (3.5pt);
+        }
+    \end{tikzpicture}
+    \end{center}
+
+    \vspace{0.9cm}
+    \secblock{Principio experimental}{%
+        Cada versión introduce una única mejora arquitectónica manteniendo idéntica la lógica analítica de $Q_1$--$Q_3$, lo que permite aislar cada ganancia.
+    }
+\end{slide}
+
+% ==============================================================================
+% SLIDE 7: V0 -> V1 (STRUCTTYPE)
+% ==============================================================================
+\begin{slide}[3.1–3.2 Baseline y Tipado]{$v_0 \to v_1$: Esquema explícito (\texttt{StructType})}
+    \begin{minipage}[t]{10.8cm}
+        \secblock{Diagnóstico y mejora}{%
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.25cm]
+                \item \textbf{Problema en $v_0$:} \texttt{inferSchema} ejecuta un \textit{job} previo completo sobre el CSV, duplicando la lectura (29,00 s de carga en \textit{Medium}).
+                \item \textbf{Solución en $v_1$:} definir \texttt{StructType} y \texttt{timestampFormat}.
+                \item \textbf{Efecto:} carga diferida (\textit{lazy}) casi instantánea; $Q_1$ y $Q_2$ caen un \textbf{43\,\%--56\,\%}.
+                \item $Q_3$ sigue limitada por el \textit{shuffle} y la ordenación.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{11.4cm}
+        \secblock{Mediana de tiempo total: $v_0$ vs $v_1$}{%
+            \small
+            \begin{tabular}{@{}llrrr@{}}
+                \toprule
+                \textbf{Volumen} & \textbf{Consulta} & \textbf{$v_0$ (s)} & \textbf{$v_1$ (s)} & \textbf{Reducción} \\
+                \midrule
+                Small  & $Q_1$ & 8,24  & 3,85  & $-$53,3\,\% \\
+                Small  & $Q_2$ & 12,21 & 7,00  & $-$42,7\,\% \\
+                Small  & $Q_3$ & 16,00 & 13,32 & $-$16,8\,\% \\
+                \midrule
+                Medium & $Q_1$ & 53,58 & 23,80 & $-$55,6\,\% \\
+                Medium & $Q_2$ & 72,94 & 41,22 & $-$43,5\,\% \\
+                Medium & $Q_3$ & 98,80 & 80,24 & $-$18,8\,\% \\
+                \bottomrule
+            \end{tabular}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 8: V2 (PARQUET)
+% ==============================================================================
+\begin{slide}[3.3 Almacenamiento Columnar]{$v_2$: Almacenamiento columnar en Apache Parquet}
+    \begin{minipage}[t]{11.4cm}
+        \secblock{Conversión única CSV $\to$ Parquet (Snappy)}{%
+            \small
+            \setlength{\tabcolsep}{4.5pt}
+            \begin{tabular}{@{}llrrr@{}}
+                \toprule
+                \textbf{Volumen} & \textbf{Tabla} & \textbf{CSV (MB)} & \textbf{Parquet (MB)} & \textbf{Ratio} \\
+                \midrule
+                Small  & \texttt{trans} & 453,63     & 125,46  & 3,62$\times$ \\
+                Medium & \texttt{trans} & 2\,891,33  & 799,47  & 3,62$\times$ \\
+                Large  & \texttt{trans} & 16\,262,78 & 4\,472,61 & 3,64$\times$ \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.35cm}
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.14cm]
+                \item \textbf{Poda de columnas} y \textbf{lectura por lotes} (\texttt{BatchedScan}).
+                \item \textbf{Descenso de predicados} mediante estadísticas por \textit{row group}.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{10.8cm}
+        \secblock{Impacto en tiempos ($v_1 \to v_2$)}{%
+            \small
+            \begin{tabular}{@{}llrr@{}}
+                \toprule
+                \textbf{Volumen} & \textbf{Consulta} & \textbf{$v_1$ (s)} & \textbf{$v_2$ (s)} \\
+                \midrule
+                Small  & $Q_1$ & 3,85  & \textbf{0,77} \\
+                Small  & $Q_2$ & 7,00  & \textbf{3,09} \\
+                Small  & $Q_3$ & 13,32 & \textbf{7,18} \\
+                \midrule
+                Medium & $Q_1$ & 23,80 & \textbf{3,38} \\
+                Medium & $Q_2$ & 41,22 & \textbf{21,95} \\
+                Medium & $Q_3$ & 80,24 & \textbf{43,80} \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.35cm}
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.14cm]
+                \item $Q_1$ Medium cae \textbf{7$\times$} respecto a $v_1$ (23,80 s $\to$ 3,38 s).
+                \item \textbf{Límite:} Parquet no elimina el coste de \textit{shuffle} en $Q_2$ y $Q_3$.
+            \end{itemize}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 9: V3 (ESTRATÉGIA DE JOINS EN Q2)
+% ==============================================================================
+\begin{slide}[3.4 Estrategia de Joins]{$v_3$: Pre-agregación y \texttt{broadcast} en $Q_2$}
+    \begin{minipage}[t]{10.6cm}
+        \secblock{Cambio en el plan de ejecución}{%
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.22cm]
+                \item \textbf{Antes ($v_2$):} \texttt{SortMergeJoin} redistribuía y ordenaba todas las transacciones antes del cruce.
+                \item \textbf{Pre-agregación:} filtrar y agregar por \texttt{From Account} antes de unir con \texttt{accounts}.
+                \item \textbf{Difusión:} aplicar \texttt{broadcast(accounts)} para convertir el cruce en un \textbf{\texttt{BroadcastHashJoin}} en memoria.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{11.6cm}
+        \secblock{Mejora medida sobre $Q_2$ ($v_2 \to v_3$)}{%
+            \small
+            \begin{tabular}{@{}lrrr@{}}
+                \toprule
+                \textbf{Volumen} & \textbf{$v_2$ (s)} & \textbf{$v_3$ (s)} & \textbf{Mejora} \\
+                \midrule
+                Small  & 3,09  & \textbf{2,63}  & $-$14,9\,\% \\
+                Medium & 21,95 & \textbf{11,05} & $-$49,7\,\% \\
+                Large  & 96,21 & \textbf{36,31} & $-$62,3\,\% \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.35cm}
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.16cm]
+                \item En \textit{Medium}, el \textit{Shuffle Write} cae a casi la mitad (1\,296,10 MB $\to$ \textbf{691,39 MB}).
+                \item El \textit{Spill} se elimina por completo: de 2\,558,72 MB a \textbf{0,00 MB}.
+            \end{itemize}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 10: V4 (PARTICIONADO Y CONTROL DE SHUFFLE / AQE)
+% ==============================================================================
+\begin{slide}[3.5 Particionado y Shuffle]{$v_4$: Ajuste de particiones y control adaptativo (AQE)}
+    \begin{minipage}[t]{11.0cm}
+        \secblock{Configuración de particionado y AQE}{%
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.22cm]
+                \item \textbf{Problema:} el valor por defecto (\texttt{200} particiones, bloque de 64 MB) penalizaba cargas pequeñas y concentraba datos en $Q_3$.
+                \item \textbf{Particiones proporcionales:} \texttt{shuffle.partitions} fijado en \textbf{32} (\textit{Small}), \textbf{64} (\textit{Medium}) y \textbf{128} (\textit{Large}).
+                \item \textbf{AQE ajustado:} \texttt{coalescePartitions}, \texttt{skewJoin} y bloque objetivo reducido de 64 MB a \textbf{32 MB}.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{11.0cm}
+        \secblock{Impacto en ejecución}{%
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.22cm]
+                \item \textbf{En $Q_3$:} \texttt{repartition(N, "From Account")} previo para equilibrar la clave de ventana entre los 16 hilos.
+                \item \textbf{Compactación dinámica:} AQE reduce en ejecución de 32$\to$18 particiones en \textit{Small} y de 64$\to$19 en \textit{Medium}.
+                \item \textbf{Tiempos:} mejora adicional en $Q_2$ (2,63 s $\to$ 2,46 s en \textit{Small}) y en $Q_3$ ($\sim$5\,\%, de 43,65 s $\to$ 41,48 s en \textit{Medium}).
+            \end{itemize}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 10: V5 (WINDOW) Y DESBLOQUEO DE LARGE
+% ==============================================================================
+\begin{slide}[3.6 Funciones de Ventana]{$v_5$: Optimización de \texttt{Window} y desbloqueo de \textit{Large}}
+    \begin{minipage}[t]{10.8cm}
+        \secblock{Cambios clave en $Q_3$ ($v_5$)}{%
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.24cm]
+                \item \textbf{Poda temprana:} proyectar solo las 3 columnas necesarias antes del \texttt{Exchange}.
+                \item \textbf{Unificación con \texttt{RowFrame}:} alinear todas las funciones analíticas en un \textbf{único operador físico \texttt{Window}}.
+                \item \textbf{Coalescencia AQE} controlada para equilibrar memoria y paralelismo.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{11.4cm}
+        \secblock{Impacto en $Q_3$ y ejecución completa en \textit{Large}}{%
+            \small
+            \setlength{\tabcolsep}{4pt}
+            \begin{tabular}{@{}llrrr@{}}
+                \toprule
+                \textbf{Volumen} & \textbf{Versión} & \textbf{Tiempo (s)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} \\
+                \midrule
+                Small  & $v_4 \to v_5$ & 6,98 $\to$ \textbf{4,44}  & 163,84 & 0,00 \\
+                Medium & $v_0$         & 98,80                     & 2\,999,96 & 4\,627,46 \\
+                Medium & $v_5$         & \textbf{29,49}            & \textbf{1\,006,87} & \textbf{1\,570,29} \\
+                \midrule
+                Large  & $v_5$         & \textbf{162,55}           & 5\,681,69 & 2\,566,85 \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.3cm}
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.14cm]
+                \item \textit{Shuffle Write} en Medium cae a \textbf{un tercio} y el GC baja de 15\,848 ms a 4\,786 ms.
+                \item \textbf{179,7M de filas} completadas dentro de los 16 GiB de RAM.
+            \end{itemize}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 11: ANÁLISIS GLOBAL Y ESCALABILIDAD
+% ==============================================================================
+\begin{slide}[4. Análisis Global]{Comparativa global ($v_0$--$v_5$) y escalabilidad}
+    \begin{minipage}[t]{10.8cm}
+        \secblock{Mediana en \textit{Medium}: $v_0$ vs $v_5$ (s)}{%
+            \vspace{0.15cm}\par
+            \begin{tikzpicture}[x=0.072cm, y=0.68cm]
+                % Q1
+                \node[anchor=east, font=\small\bfseries] at (0, 5.2) {$Q_1$};
+                \fill[SparkNavy!45!white] (0, 5.3) rectangle (53.58, 5.85);
+                \node[anchor=west, font=\scriptsize] at (53.58, 5.57) {53,58 s ($v_0$)};
+                \fill[SparkGreen] (0, 4.55) rectangle (3.43, 5.1);
+                \node[anchor=west, font=\scriptsize\bfseries, text=SparkGreen] at (3.43, 4.82) {3,43 s ($v_5$, 15,60$\times$)};
+
+                % Q2
+                \node[anchor=east, font=\small\bfseries] at (0, 3.0) {$Q_2$};
+                \fill[SparkNavy!45!white] (0, 3.1) rectangle (72.94, 3.65);
+                \node[anchor=west, font=\scriptsize] at (72.94, 3.37) {72,94 s ($v_0$)};
+                \fill[SparkGreen] (0, 2.35) rectangle (11.37, 2.9);
+                \node[anchor=west, font=\scriptsize\bfseries, text=SparkGreen] at (11.37, 2.62) {11,37 s ($v_5$, 6,41$\times$)};
+
+                % Q3
+                \node[anchor=east, font=\small\bfseries] at (0, 0.8) {$Q_3$};
+                \fill[SparkNavy!45!white] (0, 0.9) rectangle (98.80, 1.45);
+                \node[anchor=west, font=\scriptsize] at (98.80, 1.17) {98,80 s ($v_0$)};
+                \fill[SparkGreen] (0, 0.15) rectangle (29.49, 0.7);
+                \node[anchor=west, font=\scriptsize\bfseries, text=SparkGreen] at (29.49, 0.42) {29,49 s ($v_5$, 3,35$\times$)};
+            \end{tikzpicture}
+        }
+        \par\vspace{0.45cm}
+        \small
+        \textbf{Lectura de disco en Medium ($Q_2$):} de 9\,097,93 MB ($v_0$) a \textbf{3,23 MB} ($v_5$).
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{11.4cm}
+        \secblock{Aceleración y ratios de escalabilidad ($v_5$)}{%
+            \scriptsize
+            \setlength{\tabcolsep}{3.5pt}
+            \begin{tabular}{@{}llrrr@{}}
+                \toprule
+                \textbf{Volumen} & \textbf{Cons.} & \textbf{$v_0$ (s)} & \textbf{$v_5$ (s)} & \textbf{Aceleración} \\
+                \midrule
+                Small  & $Q_1$--$Q_3$ & 8,24 / 12,21 / 16,00  & 0,74 / 2,44 / 4,44    & 11,09$\times$ / 5,00$\times$ / 3,61$\times$ \\
+                Medium & $Q_1$--$Q_3$ & 53,58 / 72,94 / 98,80 & 3,43 / 11,37 / 29,49  & \textbf{15,60$\times$} / \textbf{6,41$\times$} / \textbf{3,35$\times$} \\
+                Large  & $Q_1$--$Q_3$ & \textit{Fallo disco}  & \textbf{17,91 / 37,35 / 162,55} & Desbloqueado \\
+                \bottomrule
+            \end{tabular}
+            \vspace{0.35cm}
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.18cm]
+                \item \textbf{Small $\to$ Medium ($+6,28\times$ filas):} ratio normalizado de \textbf{0,74} ($Q_1$, $Q_2$) y \textbf{1,06} ($Q_3$).
+                \item \textbf{Medium $\to$ Large ($+5,63\times$ filas):} ratio normalizado de \textbf{0,93} ($Q_1$), \textbf{0,58} ($Q_2$) y \textbf{0,98} ($Q_3$).
+            \end{itemize}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 13: CONCLUSIONES
+% ==============================================================================
+\begin{slide}[5. Conclusiones]{Conclusiones y lecciones aprendidas}
+    \begin{minipage}[t]{10.5cm}
+        \secblock{Resultados globales}{%
+            \small
+            \begin{itemize}[leftmargin=1.1em, itemsep=0.24cm]
+                \item Reducción de tiempos del \textbf{70,2\,\% al 93,6\,\%} en \textit{Small} y \textit{Medium}.
+                \item Aceleraciones de hasta \textbf{15,60$\times$} ($Q_1$), \textbf{6,41$\times$} ($Q_2$) y \textbf{3,61$\times$} ($Q_3$).
+                \item Ejecución completa de \textit{Large} (\textbf{179,7M} filas) en 16 GiB de RAM.
+            \end{itemize}
+        }
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{11.5cm}
+        \secblock{Lecciones sobre el motor de Spark}{%
+            \small
+            \begin{enumerate}[leftmargin=1.3em, itemsep=0.2cm]
+                \item \textbf{Esquema explícito:} suprime la doble lectura de \texttt{inferSchema}.
+                \item \textbf{Parquet:} clave en escaneo ($Q_1$), insuficiente frente al \textit{shuffle}.
+                \item \textbf{Reducir antes del \texttt{Exchange}:} pre-agregación + \texttt{broadcast} ($Q_2$) y poda temprana ($Q_3$).
+                \item \textbf{Paralelismo, AQE y \texttt{RowFrame}:} evitan el desbordamiento a disco.
+            \end{enumerate}
+        }
+    \end{minipage}
+\end{slide}
+
+% ==============================================================================
+% SLIDE 15: FIN
+% ==============================================================================
+\clearpage
+\mbox{}
+\begin{tikzpicture}[remember picture, overlay]
+    \fill[SparkNavy] (current page.south west) rectangle (current page.north east);
+
+    \node[anchor=center, text=white, font=\fontsize{28}{34}\selectfont\bfseries, text width=20cm, align=center]
+        at ($(current page.center)+(0,1.1cm)$)
+        {Fin};
+    \node[anchor=center, text=white!80!SparkBlue, font=\Large, text width=19cm, align=center]
+        at ($(current page.center)+(0,-0.6cm)$)
+        {Procesamiento Escalable de Datos con Apache Spark sobre IBM AML};
+    \node[anchor=center, text=white!90!gray, font=\large\bfseries, align=center]
+        at ($(current page.center)+(0,-2.4cm)$)
+        {Jaime Ezequiel Rodríguez Rodríguez};
+\end{tikzpicture}
+
+\end{document}

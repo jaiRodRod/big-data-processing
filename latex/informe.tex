@@ -44,7 +44,24 @@
 \thispagestyle{empty}
 
 \begin{abstract}
-% TODO: Breve resumen del trabajo, objetivo, metodología y principales hallazgos.
+Este trabajo presenta un estudio experimental e incremental sobre el rendimiento
+de Apache Spark empleando la API de DataFrames y Spark SQL sobre el conjunto
+de datos IBM Transactions for Anti-Money Laundering, conocido como IBM AML. A
+partir de un núcleo fijo de tres consultas analíticas orientadas a filtrado y
+agregación, enriquecimiento relacional mediante \textit{joins} y análisis
+secuencial con funciones de ventana, se evalúan seis versiones progresivas
+desde $v_0$ hasta $v_5$ sobre los volúmenes \textit{Small} y \textit{Medium} en
+un entorno local reproducible. La metodología combina la medición estadística
+de tiempos de carga y ejecución con la inspección de planes físicos y métricas
+internas de \textit{shuffle}, desbordamiento a disco y recolección de basura.
+Los resultados demuestran que la aplicación conjunta de esquema explícito,
+almacenamiento columnar en Parquet, preagregación previa al cruce con
+\textit{broadcast}, ajuste adaptativo del particionado y poda temprana de
+columnas bajo marcos \texttt{RowFrame} alcanza aceleraciones de hasta
+15,60$\times$ en $Q_1$, 6,41$\times$ en $Q_2$ y 3,61$\times$ en $Q_3$, además
+de reducir la presión sobre memoria y almacenamiento temporal hasta desbloquear
+la ejecución completa del conjunto \textit{Large} en una máquina de 16~GiB de
+RAM.
 \end{abstract}
 
 \newpage
@@ -213,8 +230,8 @@ Large  & \texttt{HI-Large\_accounts.csv}  & 141 MB  & 2\,126\,855 \\
 \subsection{Formato columnar Apache Parquet y su uso en el proyecto}
 
 Apache Parquet es un formato de almacenamiento columnar de código abierto
-diseñado para el ecosistema de procesamiento distribuido de datos
-\cite{parquet_docs}. A diferencia de los ficheros de texto plano orientados a
+diseñado para el ecosistema de procesamiento distribuido de datos.
+A diferencia de los ficheros de texto plano orientados a
 filas como CSV, donde todos los campos de un registro se almacenan de forma
 contigua como cadenas de caracteres, Parquet agrupa los datos por columnas.
 Internamente, cada fichero se divide en bloques horizontales denominados
@@ -266,7 +283,7 @@ controlado sobre sistema operativo Linux, concretamente Fedora~42 con
 kernel 6.19.14, equipado con un procesador Intel Core i9-9900K a 3,60~GHz
 de ocho núcleos físicos y dieciséis hilos lógicos, junto con 16~GiB de
 memoria RAM. En el plano software, el proyecto emplea Python 3.14.0,
-PySpark 4.3.0 \cite{spark_docs} y OpenJDK 21.0.11, gestionando las
+PySpark 4.3.0 y OpenJDK 21.0.11, gestionando las
 dependencias de forma reproducible mediante \texttt{uv}.
 
 La sesión de Spark se inicializa con una configuración común para todas
@@ -363,7 +380,7 @@ el impacto de reordenar el \textit{join} y aplicar estrategias de difusión.
 \subsubsection{Q3: Análisis temporal y de secuencia con \texttt{Window}}
 
 La tercera consulta aborda el análisis secuencial por cuenta mediante
-funciones de ventana \cite{armbrust2015}. Se define una partición
+funciones de ventana. Se define una partición
 por cuenta emisora (\texttt{From Account}) ordenada cronológicamente por
 \texttt{Timestamp}, junto con una ventana móvil acotada a las cinco
 operaciones más recientes mediante \texttt{rowsBetween(-4, 0)}.
@@ -1695,36 +1712,427 @@ memoria y disco de la máquina.
 % ==============================================================================
 
 \subsection{Evolución de tiempos de ejecución (\texorpdfstring{$v_0$--$v_5$}{v0--v5})}
-% TODO: Tabla resumen y/o gráfica comparativa por consulta y tamaño de dataset.
+
+Tras analizar de manera individual cada iteración en la sección anterior, resulta
+necesario observar la trayectoria completa desde la línea base $v_0$ hasta la
+versión final $v_5$. El Cuadro~\ref{tab:resumen_tiempos_v0_v5} reúne las
+medianas del tiempo total de ejecución obtenidas para cada consulta sobre los
+conjuntos \textit{Small} y \textit{Medium}, junto con el factor de aceleración
+y el porcentaje de reducción acumulada alcanzado al término del proceso
+incremental.
+
+\begin{table}[H]
+\centering
+\caption{Evolución de la mediana del tiempo total de ejecución en segundos desde $v_0$ hasta $v_5$ para los volúmenes \textit{Small} y \textit{Medium}.}
+\label{tab:resumen_tiempos_v0_v5}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrrrrr@{}}
+\toprule
+\textbf{Volumen} & \textbf{Consulta} & \textbf{$v_0$ (s)} & \textbf{$v_1$ (s)} & \textbf{$v_2$ (s)} & \textbf{$v_3$ (s)} & \textbf{$v_4$ (s)} & \textbf{$v_5$ (s)} & \textbf{Aceleración} & \textbf{Reducción} \\
+\midrule
+Small  & $Q_1$ & 8,24  & 3,85  & 0,77  & 0,74  & 0,76  & 0,74  & 11,09$\times$ & 91,0\,\% \\
+Small  & $Q_2$ & 12,21 & 7,00  & 3,09  & 2,63  & 2,46  & 2,44  & 5,00$\times$  & 80,0\,\% \\
+Small  & $Q_3$ & 16,00 & 13,32 & 7,18  & 7,36  & 6,98  & 4,44  & 3,61$\times$  & 72,3\,\% \\
+\midrule
+Medium & $Q_1$ & 53,58 & 23,80 & 3,38  & 3,42  & 3,61  & 3,43  & 15,60$\times$ & 93,6\,\% \\
+Medium & $Q_2$ & 72,94 & 41,22 & 21,95 & 11,05 & 11,46 & 11,37 & 6,41$\times$  & 84,4\,\% \\
+Medium & $Q_3$ & 98,80 & 80,24 & 43,80 & 43,65 & 41,48 & 29,49 & 3,35$\times$  & 70,2\,\% \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+La evolución de $Q_1$ refleja con claridad el comportamiento de una carga
+analítica dominada inicialmente por la lectura y el análisis sintáctico de texto.
+En $v_0$, la inferencia automática de esquema obligaba a recorrer dos veces los
+ficheros CSV, lo que situaba el tiempo de carga en 4,48~s para \textit{Small} y
+en 29,00~s para \textit{Medium}. Con la introducción del esquema explícito
+\texttt{StructType} en $v_1$, la carga se volvió prácticamente instantánea al
+diferirse hasta la acción final, reduciendo el tiempo total a menos de la mitad
+en ambos volúmenes. El salto definitivo se produjo en $v_2$ con la adopción de
+Parquet, cuya lectura columnar y vectorizada permitió descartar las columnas no
+empleadas por la agregación y rebajar la mediana hasta 0,77~s en \textit{Small}
+y 3,38~s en \textit{Medium}. A partir de ese punto, las modificaciones de
+$v_3$, $v_4$ y $v_5$ no alteraron la estructura de $Q_1$, manteniéndose estable
+en torno a 0,74~s y 3,43~s, lo que supone una aceleración acumulada de
+11,09$\times$ en \textit{Small} y de 15,60$\times$ en \textit{Medium}.
+
+En el caso de $Q_2$, la mejora se distribuyó en tres escalones bien
+diferenciados. La supresión de la doble lectura en $v_1$ aportó una primera
+caída cercana al 43\,\%, mientras que el paso a Parquet en $v_2$ redujo el
+tiempo a 3,09~s en \textit{Small} y a 21,95~s en \textit{Medium}. No obstante,
+el cuello de botella principal seguía residiendo en el cruce relacional entre
+transacciones y cuentas mediante \textit{SortMergeJoin}. La reorganización de
+$v_3$, basada en preagregar la tabla de hechos antes del cruce y aplicar
+\texttt{broadcast} sobre la tabla de cuentas, transformó el plan físico en un
+\textit{BroadcastHashJoin} y redujo a la mitad el tiempo de \textit{Medium},
+pasando de 21,95~s a 11,05~s. Las versiones $v_4$ y $v_5$ consolidaron estas
+cifras en 2,44~s para \textit{Small} y 11,37~s para \textit{Medium}, alcanzando
+una mejora global de 5,00$\times$ y 6,41$\times$, respectivamente.
+
+Por su parte, $Q_3$ resultó ser la consulta más resistente a las optimizaciones
+tempranas, dado que su coste principal proviene del intercambio y la ordenación
+completa por cuenta exigidos por las funciones de ventana. El tipado explícito
+de $v_1$ solo logró recortar entre un 17\,\% y un 19\,\% del tiempo total, y
+aunque Parquet en $v_2$ redujo la latencia aproximadamente a la mitad al
+acelerar la fase de lectura, el volumen de datos redistribuidos permaneció
+intacto. Los cambios de $v_3$ no afectaron a esta consulta, y el ajuste de
+particiones de $v_4$ aportó una mejora moderada cercana al 5\,\% al aliviar la
+presión por partición. Fue finalmente $v_5$, mediante la poda temprana de
+columnas antes del intercambio y la unificación de los marcos bajo
+\texttt{RowFrame}, la que desbloqueó una reducción adicional del 36,5\,\% en
+\textit{Small} y del 28,9\,\% en \textit{Medium}, cerrando en 4,44~s y 29,49~s
+con aceleraciones acumuladas de 3,61$\times$ y 3,35$\times$.
 
 \subsection{Análisis de escalabilidad y recursos}
-% TODO: Comportamiento al crecer el volumen de datos (Small -> Medium), shuffle, memoria y límites del entorno.
+
+Para comprender por qué los tiempos evolucionan de este modo y cómo responde el
+motor al aumentar el volumen de entrada, conviene contrastar las métricas
+internas registradas al principio y al final del estudio junto con el
+comportamiento de escalado entre tamaños de datos. El
+Cuadro~\ref{tab:resumen_recursos_v0_v5} compara el volumen leído desde disco,
+la escritura de \textit{shuffle}, el desbordamiento a memoria o disco y el
+tiempo de recolección de basura entre $v_0$ y $v_5$ para \textit{Small} y
+\textit{Medium}, incorporando además los valores obtenidos por $v_5$ sobre el
+conjunto \textit{Large}. Por su parte, el Cuadro~\ref{tab:escalabilidad_v0_v5}
+agrupa las medianas de tiempo de origen y destino, las proporciones de tamaño
+entre conjuntos de datos, el ratio de escala y el ratio de escala normalizado.
+
+El ratio de escala recogido en el Cuadro~\ref{tab:escalabilidad_v0_v5} mide
+cuántas veces aumenta la mediana del tiempo total de ejecución de una consulta
+al pasar de un tramo de datos al siguiente tramo superior dentro de una misma
+versión, calculándose mediante el cociente entre la mediana del volumen de
+destino y la mediana del volumen de origen. Para facilitar la comparación
+directa entre saltos de distinto tamaño, se incorpora además el ratio de escala
+normalizado, que se obtiene dividiendo el ratio de escala entre el ratio de
+tamaño correspondiente al número de transacciones, de 6,28 veces entre
+\textit{Small} y \textit{Medium} y de 5,63 veces entre \textit{Medium} y
+\textit{Large}. De este modo, el valor normalizado actúa como un indicador
+inmediato del régimen de escalabilidad, puesto que un valor igual a 1 señala un
+crecimiento estrictamente lineal respecto al volumen de entrada, un valor menor
+que 1 refleja una escalabilidad sublineal favorable, y un valor superior a 1
+advierte de una degradación superlineal provocada por sobrecostes añadidos de
+memoria, ordenación o desbordamiento a disco.
+
+\begin{table}[H]
+\centering
+\caption{Comparativa de métricas internas de Spark entre $v_0$ y $v_5$, incluyendo la ejecución completa de $v_5$ sobre \textit{Large}.}
+\label{tab:resumen_recursos_v0_v5}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+\textbf{Versión y volumen} & \textbf{Consulta} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} \\
+\midrule
+$v_0$ Small  & $Q_1$ & 1   & 1364,81 & 0,28    & 0,00    & 3738  \\
+$v_0$ Small  & $Q_2$ & 16  & 1463,79 & 237,68  & 0,00    & 6510  \\
+$v_0$ Small  & $Q_3$ & 17  & 1364,81 & 490,54  & 0,00    & 4137  \\
+\midrule
+$v_5$ Small  & $Q_1$ & 1   & 0,48    & 0,24    & 0,00    & 1149  \\
+$v_5$ Small  & $Q_2$ & 13  & 0,97    & 131,90  & 0,00    & 2577  \\
+$v_5$ Small  & $Q_3$ & 18  & 0,19    & 163,84  & 0,00    & 2360  \\
+\midrule
+$v_0$ Medium & $Q_1$ & 1   & 8678,19 & 0,41    & 0,00    & 9986  \\
+$v_0$ Medium & $Q_2$ & 17  & 9097,93 & 1296,15 & 2634,04 & 13459 \\
+$v_0$ Medium & $Q_3$ & 27  & 8678,19 & 2999,96 & 4627,46 & 15848 \\
+\midrule
+$v_5$ Medium & $Q_1$ & 1   & 1,50    & 0,38    & 0,00    & 2545  \\
+$v_5$ Medium & $Q_2$ & 19  & 3,23    & 685,00  & 0,00    & 6054  \\
+$v_5$ Medium & $Q_3$ & 19  & 0,32    & 1006,87 & 1570,29 & 4786  \\
+\midrule
+$v_5$ Large  & $Q_1$ & 1   & 8,36    & 0,73    & 0,00    & 10866 \\
+$v_5$ Large  & $Q_2$ & 17  & 16,69   & 1412,48 & 4245,86 & 35053 \\
+$v_5$ Large  & $Q_3$ & 128 & 1,76    & 5681,69 & 2566,85 & 33684 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Comparativa de escalabilidad temporal entre volúmenes para $v_0$ y $v_5$, con ratio de tamaño basado en el número de transacciones, ratio de escala y ratio de escala normalizado.}
+\label{tab:escalabilidad_v0_v5}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+\textbf{Versión y salto} & \textbf{Consulta} & \textbf{Tiempo tamaño anterior (s)} & \textbf{Tiempo tamaño evaluado (s)} & \textbf{Ratio tamaño} & \textbf{Ratio escala} & \textbf{Ratio normalizado} \\
+\midrule
+$v_0$ Small $\to$ Medium & $Q_1$ & 8,24  & 53,58  & 6,28$\times$ & 6,50$\times$ & 1,04 \\
+$v_0$ Small $\to$ Medium & $Q_2$ & 12,21 & 72,94  & 6,28$\times$ & 5,97$\times$ & 0,95 \\
+$v_0$ Small $\to$ Medium & $Q_3$ & 16,00 & 98,80  & 6,28$\times$ & 6,17$\times$ & 0,98 \\
+\midrule
+$v_5$ Small $\to$ Medium & $Q_1$ & 0,74  & 3,43   & 6,28$\times$ & 4,62$\times$ & 0,74 \\
+$v_5$ Small $\to$ Medium & $Q_2$ & 2,44  & 11,37  & 6,28$\times$ & 4,66$\times$ & 0,74 \\
+$v_5$ Small $\to$ Medium & $Q_3$ & 4,44  & 29,49  & 6,28$\times$ & 6,65$\times$ & 1,06 \\
+\midrule
+$v_5$ Medium $\to$ Large & $Q_1$ & 3,43  & 17,91  & 5,63$\times$ & 5,22$\times$ & 0,93 \\
+$v_5$ Medium $\to$ Large & $Q_2$ & 11,37 & 37,35  & 5,63$\times$ & 3,28$\times$ & 0,58 \\
+$v_5$ Medium $\to$ Large & $Q_3$ & 29,49 & 162,55 & 5,63$\times$ & 5,51$\times$ & 0,98 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Al crecer el volumen de transacciones desde los 5,08 millones de registros de
+\textit{Small} hasta los 31,90 millones de \textit{Medium}, la línea base $v_0$
+escala de forma prácticamente lineal, multiplicando sus tiempos por 6,50 en
+$Q_1$, por 5,97 en $Q_2$ y por 6,17 en $Q_3$, lo que arroja ratios normalizados
+de 1,04, 0,95 y 0,98, respectivamente. En contraste, la versión final $v_5$
+exhibe una escalabilidad claramente sublineal en las dos primeras consultas,
+con un ratio normalizado de 0,74 tanto en $Q_1$ como en $Q_2$, gracias a que el
+coste fijo de arranque y planificación se amortiza mejor y a que la
+preagregación mantiene el cruce libre de desbordamiento. En $Q_3$, el ratio
+normalizado entre \textit{Small} y \textit{Medium} alcanza 1,06 porque el
+conjunto pequeño cabe íntegramente en memoria RAM, mientras que el mediano
+supera la capacidad asignada a la ventana y desencadena un desbordamiento
+moderado de 1570,29~MB. Al dar el salto desde \textit{Medium} hasta los 179,70
+millones de transacciones de \textit{Large}, $v_5$ conserva un comportamiento
+muy contenido, con ratios normalizados de 0,93 en $Q_1$ al pasar a 17,91~s, de
+0,58 en $Q_2$ al alcanzar 37,35~s debido a que la tabla de cuentas apenas crece
+entre ambos tramos, y de 0,98 en $Q_3$ al finalizar en 162,55~s.
+
+La reducción del consumo de recursos explica directamente esta mejora de
+escalabilidad. El volumen de lectura desde disco cae en varios órdenes de
+magnitud al combinar Parquet con la poda de columnas, pasando por ejemplo de
+9097,93~MB a tan solo 3,23~MB en $Q_2$ sobre \textit{Medium}. De igual forma,
+la escritura de \textit{shuffle} en $Q_2$ se reduce a la mitad en
+\textit{Medium}, bajando de 1296,15~MB a 685,00~MB, lo que elimina por completo
+los 2634,04~MB de desbordamiento y recorta el tiempo de recolección de basura
+a menos de la mitad. En $Q_3$, la poda previa de columnas en $v_5$ comprime la
+escritura de \textit{shuffle} a un tercio, pasando de 2999,96~MB a 1006,87~MB
+en \textit{Medium}, a la vez que rebaja el desbordamiento desde 4627,46~MB
+hasta 1570,29~MB y el tiempo de GC desde 15\,848~ms hasta 4786~ms.
+
+Estos números aclaran también por qué el conjunto \textit{Large} resultaba
+inalcanzable hasta la cuarta iteración y se desbloquea por completo en $v_5$.
+Durante las pruebas iniciales sobre 16~GB de transacciones en CSV, el volumen
+masivo de datos sin podar saturaba el almacenamiento temporal local en el
+operador \texttt{BypassMergeSortShuffleWriter} durante la ordenación por cuenta
+de $Q_3$. Al proyectar únicamente las tres columnas imprescindibles antes del
+intercambio y disponer de 128 particiones para distribuir la carga en memoria,
+$v_5$ logra contener el \textit{shuffle} de \textit{Large} en 5681,69~MB y el
+desbordamiento en 2566,85~MB, completando las tres consultas dentro de los
+16~GiB de memoria RAM y el espacio de disco disponible en el equipo.
 
 \subsection{Lecciones aprendidas sobre el motor de Spark}
-% TODO: Síntesis de por qué cada optimización tuvo (o no) el impacto esperado.
+
+La experimentación progresiva sobre un mismo núcleo de consultas permite extraer
+varias conclusiones sólidas sobre el funcionamiento interno de Apache Spark. La
+primera lección concierne a la evaluación perezosa y al coste oculto de la
+inferencia de esquema. En ficheros CSV de gran tamaño, delegar el tipado en
+\texttt{inferSchema} obliga al motor a ejecutar un trabajo previo de lectura
+completa que duplica la entrada desde disco antes siquiera de construir el
+plan lógico de la consulta. Definir de forma explícita un \texttt{StructType}
+suprime esa pasada adicional sin esfuerzo algorítmico.
+
+La segunda enseñanza radica en el impacto multiplicador del almacenamiento
+columnar. Convertir los datos a Parquet no aporta únicamente una compresión de
+alrededor de 3,6 veces en disco, sino que habilita la poda de columnas y la
+lectura vectorizada por lotes en el motor Catalyst. En consultas de filtrado y
+agregación como $Q_1$, este cambio por sí solo concentra la mayor parte de la
+ganancia total. Sin embargo, el formato de almacenamiento no resuelve los
+cuellos de botella posteriores al escaneo, de modo que cuando una consulta
+exige redistribuir u ordenar decenas de millones de filas, el beneficio de
+Parquet queda limitado si no se optimizan los operadores de intercambio.
+
+La tercera lección demuestra que reducir el volumen de datos antes de cruzar el
+límite de etapa resulta mucho más determinante que ajustar parámetros globales
+a posteriori. En $Q_2$, agregar las transacciones por cuenta emisora antes del
+cruce y difundir la tabla dimensional con \texttt{broadcast} eliminó la
+necesidad de redistribuir la tabla de transacciones, sustituyendo un
+\textit{SortMergeJoin} propenso al desbordamiento por un
+\textit{BroadcastHashJoin} ejecutado en memoria. De manera análoga, en $Q_3$,
+proyectar únicamente las columnas requeridas antes del \texttt{Exchange} redujo
+en dos tercios los datos serializados en disco y resultó indispensable para
+procesar el volumen \textit{Large}.
+
+Finalmente, el estudio confirma el equilibrio delicado entre paralelismo,
+gestión adaptativa y diseño físico de marcos. Aumentar el número de particiones
+de \textit{shuffle} alivia la presión de memoria en volúmenes grandes, pero
+penaliza las cargas pequeñas por el exceso de planificación de tareas. La
+ejecución adaptativa de consultas, conocida como AQE, mitiga esta dicotomía
+fusionando particiones ociosas en tiempo de ejecución, como se observó al
+compactar de 32 a 18 particiones en \textit{Small} y de 64 a 19 en
+\textit{Medium}, mientras conservaba íntegras las 128 particiones en
+\textit{Large}. A ello se suma la importancia de alinear los marcos de ventana
+bajo \texttt{RowFrame} cuando se ordena por marcas temporales, evitando
+comparaciones de rango costosas y permitiendo que Spark agrupe todas las
+funciones analíticas en un único operador físico.
+
 
 % ==============================================================================
 \section{Uso de Inteligencia Artificial Generativa (IAG)}
 % ==============================================================================
 
 \subsection{Herramientas empleadas y flujo de trabajo}
-% TODO: Herramientas utilizadas y en qué fases del proyecto (código, depuración, análisis, documentación).
+
+El desarrollo del proyecto se apoyó en dos herramientas de Inteligencia
+Artificial Generativa utilizadas en fases diferenciadas del trabajo. En la
+etapa inicial de conceptualización y diseño metodológico se empleó Gemini,
+con el objetivo de validar el enfoque experimental, acotar el alcance del
+estudio y definir una estructura coherente tanto para el código como para la
+memoria. Posteriormente, toda la fase de implementación, depuración, ejecución
+de pruebas y redacción técnica del informe se llevó a cabo mediante
+Antigravity CLI, conocida como \texttt{agy}, integrando su uso de manera
+continua en el flujo de trabajo local.
+
+La organización del proyecto siguió un ciclo iterativo apoyado en GitHub como
+repositorio de control de versiones. En primer lugar, se trasladaron las
+decisiones de diseño iniciales a un conjunto de ficheros Markdown alojados en
+el directorio \texttt{docs}, concretamente \texttt{Context.md},
+\texttt{Planning.md} y \texttt{Structure.md}, que actuaron como memoria
+persistente del proyecto para mantener la coherencia entre sesiones. A partir
+de esa base, cada versión desde $v_0$ hasta $v_5$ se desarrolló de forma
+incremental, implementando primero la mejora en PySpark, ejecutando a
+continuación los módulos de medición y métricas sobre los conjuntos reales,
+registrando los cambios en el repositorio y redactando en paralelo el apartado
+correspondiente del informe a partir de los planes físicos y ficheros JSON
+generados.
 
 \subsection{Ejemplos de \textit{prompts} y trazabilidad}
-% TODO: Prompts representativos y cómo se validaron/corrigieron las respuestas frente a los resultados reales de ejecución.
+
+La interacción con las herramientas de IAG comenzó con una consulta de
+planteamiento dirigida a Gemini para evaluar la validez académica y técnica
+del enfoque propuesto. En ese primer \textit{prompt} se describió la idea de
+partir de unas consultas y mediciones básicas sobre los conjuntos
+\textit{Small}, \textit{Medium} y \textit{Large}, avanzar de forma incremental
+mediante mejoras sobre particiones, \textit{shuffle}, formato Parquet, cruces
+con la tabla de cuentas y funciones de ventana, y priorizar la explicación
+del porqué técnico de cada resultado, solicitando una valoración crítica y una
+propuesta de índice.
+
+\begin{quote}
+\small\itshape
+``El trabajo consistiría en establecer inicialmente una serie de consultas y
+benchmarks sobre los datasets Small, Medium y Large y hacer una primera
+implementación muy sencilla y básica de estas consultas y benchmarks. El
+desarrollo consistiría en explorar y avanzar con diferentes mejoras al
+procesamiento de los datos con el fin de mejorar los benchmarks iniciales,
+explorando conceptos como las particiones, el shuffle, el formato Parquet, los
+joins con la tabla de cuentas o las agrupaciones y funciones ventana. El
+objetivo no es solo obtener un procesamiento eficiente y rápido, sino que
+además el trabajo tiene como objetivo explorar, investigar y poder explicar
+cada sección. ¿Qué opinas? ¿Crees que es un trabajo válido? Si es así,
+¿podrías hacer un índice o estructuración del trabajo?''
+\end{quote}
+
+La respuesta de Gemini validó el planteamiento incremental y señaló cuatro
+cautelas técnicas que condicionaron directamente la arquitectura posterior del
+proyecto. En concreto, advirtió que medir el consumo de memoria en la JVM
+resulta engañoso por la acción del recolector de basura, recomendando combinar
+el tiempo de ejecución con métricas reales de \textit{shuffle}, desbordamiento
+a disco y volumen leído; aconsejó separar el coste único de conversión a
+Parquet del tiempo de consulta para no mezclar cargas de preparación con
+análisis; previno sobre posibles saturaciones de disco o RAM en el conjunto
+\textit{Large}; y propuso una estructura de repositorio, informe y guion que
+sirvió de punto de partida. Todas estas recomendaciones se materializaron en la
+separación entre \texttt{src/convert\_to\_parquet.py},
+\texttt{src/benchmark\_timings.py} y \texttt{src/benchmark\_metrics.py}, así
+como en la decisión inicial de centrar las iteraciones en \textit{Small} y
+\textit{Medium} tras documentar el fallo de disco en \textit{Large}.
+
+Una vez validada la propuesta, se formuló un segundo \textit{prompt} orientado
+a consolidar el contexto del proyecto en ficheros reutilizables antes de pasar
+a la fase de programación con \texttt{agy}. Este paso permitió transformar la
+conversación exploratoria en especificaciones estructuradas que guiaron las
+seis versiones del código sin perder el hilo conductor del estudio.
+
+\begin{quote}
+\small\itshape
+``¿Podrías darme uno o un conjunto de ficheros md que me sirvan para contener
+el objetivo, planteamiento, desarrollo planeado y estructura del trabajo? La
+idea es almacenarlo con un buen grado de detalle para luego poder seguir
+trabajando con IA.''
+\end{quote}
+
+Durante el desarrollo iterativo con \texttt{agy}, la trazabilidad entre cada
+sugerencia generada y el comportamiento real del sistema se mantuvo mediante
+verificación empírica constante. Ninguna optimización se dio por válida a
+partir de la explicación teórica de la herramienta, sino que cada cambio se
+contrastó con la salida de \texttt{.explain()}, las métricas de etapas y tareas
+en \texttt{results} y la compilación efectiva del entorno. De este modo, las
+hipótesis planteadas en los \textit{prompts} sobre preagregación antes del
+\textit{join}, ajuste del número de particiones o poda previa a la ventana se
+validaron o matizaron según los números reales observados en la máquina de
+pruebas.
 
 \subsection{Ventajas, limitaciones y reflexión crítica}
-% TODO: Valor aportado, errores o alucinaciones detectadas y criterios de verificación aplicados.
+
+El principal beneficio aportado por la Inteligencia Artificial Generativa ha
+sido la agilización en la puesta en marcha del proyecto y en la traducción de
+ideas experimentales a código funcional. La asistencia resultó especialmente
+útil para configurar la estructura inicial del repositorio, generar los
+módulos encargados de ejecutar las consultas y automatizar unos
+\textit{benchmarks} sencillos pero reproducibles dentro del estudio de Spark.
+Del mismo modo, al desarrollarse el informe en paralelo a las iteraciones del código,
+la herramienta facilitó mantener la coherencia entre las versiones
+implementadas y su documentación técnica.
+
+Junto a esa agilidad operativa, destaca el valor de la IAG como apoyo
+formativo en un trabajo cuyo fin último era comprender el funcionamiento
+interno de Apache Spark. Al enfrentarse a cada mejora, desde el tipado
+explícito hasta los marcos físicos de ventana, el diálogo continuo permitió
+plantear dudas concretas, contrastar hipótesis y recibir explicaciones
+inmediatas sobre operadores físicos, planificación adaptativa o gestión de
+memoria, convirtiendo el proceso de optimización en una tutorización activa.
+
+No obstante, la experiencia también dejó patentes dos limitaciones claras. La
+primera es la tendencia a una escritura robotizada en la generación de textos,
+caracterizada por un uso repetitivo de listas con viñetas, paréntesis, guiones
+y giros artificiales que restan naturalidad a la redacción y exigen imponer
+pautas estilísticas explícitas y revisiones sucesivas para lograr un texto
+adecuado. La segunda limitación es la propensión a la sobreingeniería, ya que la
+herramienta tiende con facilidad a resolver un problema añadiendo capas,
+abstracciones o código nuevo en lugar de simplificar o eliminar lo superfluo,
+lo que obliga al desarrollador a intervenir para preservar soluciones limpias y
+proporcionadas.
+
+En última instancia, trabajar de forma conjunta con estas herramientas entraña
+el riesgo de dejarse llevar por la comodidad y delegar por completo la toma de
+decisiones sin ejercer un pensamiento crítico. Frente a ello, resulta
+fundamental que el usuario mantenga el control del proceso, guíe la dirección
+del trabajo, revise los resultados y cuestione cada propuesta generada. Desde
+la perspectiva de un estudiante, el propósito de este proyecto no se limitaba
+a acelerar tres consultas concretas, sino a construir una base sólida de
+conceptos fundamentales de Spark sobre la que profundizar en el futuro, y ese
+aprendizaje solo es genuino cuando se utiliza la Inteligencia Artificial como
+un interlocutor crítico que ayuda a aclarar dudas mientras se vigila y reduce
+al mínimo cualquier sesgo introducido por la propia herramienta.
+
+Por todo ello, resulta esencial que el usuario evalúe de forma crítica los
+resultados obtenidos, sea capaz de discernir entre aquellas tareas que requieren
+mayor atención y análisis personal y aquellas en las que resulta razonable
+permitir una mayor automatización; además de mantener siempre un objetivo claro de
+aprendizaje. Si delegamos nuestro aprendizaje en la Inteligencia Artificial,
+perdemos el beneficio real que ofrece enfrentarse a un proyecto técnico y
+comprenderlo en profundidad. No debemos ceder íntegramente el desarrollo a las
+máquinas, puesto que es precisamente la capacidad de aprender, cuestionar y
+asimilar ese conocimiento lo que nos permite avanzar y desarrollarnos como
+personas.
 
 % ==============================================================================
-\section{Conclusiones y Trabajo Futuro}
+\section{Conclusiones}
 % ==============================================================================
 
-\subsection{Conclusiones}
-% TODO: Cierre general enlazando con los objetivos iniciales.
+El estudio experimental desarrollado confirma que la optimización de cargas
+analíticas en Apache Spark depende ante todo de comprender cómo se traducen las
+transformaciones declarativas al plan físico de ejecución. Partiendo de una
+línea base medible en $v_0$, la aplicación incremental de seis versiones sobre
+un conjunto estable de consultas permitió alcanzar reducciones de tiempo de
+entre el 70,2\,\% y el 93,6\,\% en los volúmenes \textit{Small} y
+\textit{Medium}, cumpliendo tanto el objetivo de mejorar el rendimiento como el
+de explicar el porqué técnico de cada avance mediante planes físicos y métricas
+internas.
 
-\subsection{Líneas de trabajo futuro}
-% TODO: Posibles extensiones (p. ej., ejecución en clúster distribuido, Delta Lake/Iceberg, particionado en disco, etc.).
+Los resultados ponen de manifiesto que las ganancias más significativas no
+provienen de ajustes aislados, sino de atacar el cuello de botella dominante en
+cada patrón de consulta. El esquema explícito con \texttt{StructType} y el
+almacenamiento columnar en Parquet transformaron las consultas dominadas por
+lectura y análisis sintáctico, la preagregación combinada con
+\textit{broadcast} eliminó el \textit{shuffle} masivo en los cruces
+relacionales, y la poda de columnas junto con la unificación de marcos
+\texttt{RowFrame} y la gestión adaptativa de particiones redujo en dos tercios
+el intercambio de datos en funciones de ventana, haciendo posible completar el
+conjunto \textit{Large} dentro de las limitaciones físicas del equipo local.
 
 % ==============================================================================
 % Referencias
@@ -1736,28 +2144,6 @@ E. Altman,
 \textit{IBM Transactions for Anti-Money Laundering (AML)},
 Kaggle Dataset, 2023.
 Disponible en: \url{https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml}.
-
-\bibitem{spark_docs}
-Apache Software Foundation,
-\textit{Apache Spark Documentation: Spark SQL, DataFrames and Datasets Guide},
-2025.
-Disponible en: \url{https://spark.apache.org/docs/latest/sql-programming-guide.html}.
-
-\bibitem{armbrust2015}
-M. Armbrust, R. S. Xin, C. Lian, Y. Huai, D. Liu, J. K. Bradley, X. Meng, T. Kaftan, M. J. Franklin, A. Ghodsi y M. Zaharia,
-\textit{Spark SQL: Relational Data Processing in Spark},
-Proceedings of the 2015 ACM SIGMOD International Conference on Management of Data, págs. 1383--1394, 2015.
-
-\bibitem{zaharia2016}
-M. Zaharia, R. S. Xin, P. Wendell, T. Das, M. Armbrust, A. Dave, X. Meng, J. Rosen, S. Venkataraman, M. J. Franklin, A. Ghodsi, J. Gonzalez, S. Shenker e I. Stoica,
-\textit{Apache Spark: A Unified Engine for Big Data Processing},
-Communications of the ACM, vol. 59, n.º 11, págs. 56--65, 2016.
-
-\bibitem{parquet_docs}
-Apache Software Foundation,
-\textit{Apache Parquet Documentation},
-2025.
-Disponible en: \url{https://parquet.apache.org/docs/}.
 
 \end{thebibliography}
 

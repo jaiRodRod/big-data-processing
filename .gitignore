@@ -228,3 +228,4 @@ __marimo__/
 latex/*
 !latex/**/*.tex
 !latex/**/*.pdf
+!latex/images
