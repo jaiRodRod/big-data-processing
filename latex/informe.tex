@@ -1947,23 +1947,154 @@ funciones analíticas en un único operador físico.
 % ==============================================================================
 
 \subsection{Herramientas empleadas y flujo de trabajo}
-% TODO: Herramientas utilizadas y en qué fases del proyecto (código, depuración, análisis, documentación).
+
+El desarrollo del proyecto se apoyó en dos herramientas de Inteligencia
+Artificial Generativa utilizadas en fases diferenciadas del trabajo. En la
+etapa inicial de conceptualización y diseño metodológico se empleó Gemini,
+con el objetivo de validar el enfoque experimental, acotar el alcance del
+estudio y definir una estructura coherente tanto para el código como para la
+memoria. Posteriormente, toda la fase de implementación, depuración, ejecución
+de pruebas y redacción técnica del informe se llevó a cabo mediante
+Antigravity CLI, conocida como \texttt{agy}, integrando su uso de manera
+continua en el flujo de trabajo local.
+
+La organización del proyecto siguió un ciclo iterativo apoyado en GitHub como
+repositorio de control de versiones. En primer lugar, se trasladaron las
+decisiones de diseño iniciales a un conjunto de ficheros Markdown alojados en
+el directorio \texttt{docs}, concretamente \texttt{Context.md},
+\texttt{Planning.md} y \texttt{Structure.md}, que actuaron como memoria
+persistente del proyecto para mantener la coherencia entre sesiones. A partir
+de esa base, cada versión desde $v_0$ hasta $v_5$ se desarrolló de forma
+incremental, implementando primero la mejora en PySpark, ejecutando a
+continuación los módulos de medición y métricas sobre los conjuntos reales,
+registrando los cambios en el repositorio y redactando en paralelo el apartado
+correspondiente del informe a partir de los planes físicos y ficheros JSON
+generados.
 
 \subsection{Ejemplos de \textit{prompts} y trazabilidad}
-% TODO: Prompts representativos y cómo se validaron/corrigieron las respuestas frente a los resultados reales de ejecución.
+
+La interacción con las herramientas de IAG comenzó con una consulta de
+planteamiento dirigida a Gemini para evaluar la validez académica y técnica
+del enfoque propuesto. En ese primer \textit{prompt} se describió la idea de
+partir de unas consultas y mediciones básicas sobre los conjuntos
+\textit{Small}, \textit{Medium} y \textit{Large}, avanzar de forma incremental
+mediante mejoras sobre particiones, \textit{shuffle}, formato Parquet, cruces
+con la tabla de cuentas y funciones de ventana, y priorizar la explicación
+del porqué técnico de cada resultado, solicitando una valoración crítica y una
+propuesta de índice.
+
+\begin{quote}
+\small\itshape
+``El trabajo consistiría en establecer inicialmente una serie de consultas y
+benchmarks sobre los datasets Small, Medium y Large y hacer una primera
+implementación muy sencilla y básica de estas consultas y benchmarks. El
+desarrollo consistiría en explorar y avanzar con diferentes mejoras al
+procesamiento de los datos con el fin de mejorar los benchmarks iniciales,
+explorando conceptos como las particiones, el shuffle, el formato Parquet, los
+joins con la tabla de cuentas o las agrupaciones y funciones ventana. El
+objetivo no es solo obtener un procesamiento eficiente y rápido, sino que
+además el trabajo tiene como objetivo explorar, investigar y poder explicar
+cada sección. ¿Qué opinas? ¿Crees que es un trabajo válido? Si es así,
+¿podrías hacer un índice o estructuración del trabajo?''
+\end{quote}
+
+La respuesta de Gemini validó el planteamiento incremental y señaló cuatro
+cautelas técnicas que condicionaron directamente la arquitectura posterior del
+proyecto. En concreto, advirtió que medir el consumo de memoria en la JVM
+resulta engañoso por la acción del recolector de basura, recomendando combinar
+el tiempo de ejecución con métricas reales de \textit{shuffle}, desbordamiento
+a disco y volumen leído; aconsejó separar el coste único de conversión a
+Parquet del tiempo de consulta para no mezclar cargas de preparación con
+análisis; previno sobre posibles saturaciones de disco o RAM en el conjunto
+\textit{Large}; y propuso una estructura de repositorio, informe y guion que
+sirvió de punto de partida. Todas estas recomendaciones se materializaron en la
+separación entre \texttt{src/convert\_to\_parquet.py},
+\texttt{src/benchmark\_timings.py} y \texttt{src/benchmark\_metrics.py}, así
+como en la decisión inicial de centrar las iteraciones en \textit{Small} y
+\textit{Medium} tras documentar el fallo de disco en \textit{Large}.
+
+Una vez validada la propuesta, se formuló un segundo \textit{prompt} orientado
+a consolidar el contexto del proyecto en ficheros reutilizables antes de pasar
+a la fase de programación con \texttt{agy}. Este paso permitió transformar la
+conversación exploratoria en especificaciones estructuradas que guiaron las
+seis versiones del código sin perder el hilo conductor del estudio.
+
+\begin{quote}
+\small\itshape
+``¿Podrías darme uno o un conjunto de ficheros md que me sirvan para contener
+el objetivo, planteamiento, desarrollo planeado y estructura del trabajo? La
+idea es almacenarlo con un buen grado de detalle para luego poder seguir
+trabajando con IA.''
+\end{quote}
+
+Durante el desarrollo iterativo con \texttt{agy}, la trazabilidad entre cada
+sugerencia generada y el comportamiento real del sistema se mantuvo mediante
+verificación empírica constante. Ninguna optimización se dio por válida a
+partir de la explicación teórica de la herramienta, sino que cada cambio se
+contrastó con la salida de \texttt{.explain()}, las métricas de etapas y tareas
+en \texttt{results} y la compilación efectiva del entorno. De este modo, las
+hipótesis planteadas en los \textit{prompts} sobre preagregación antes del
+\textit{join}, ajuste del número de particiones o poda previa a la ventana se
+validaron o matizaron según los números reales observados en la máquina de
+pruebas.
 
 \subsection{Ventajas, limitaciones y reflexión crítica}
-% TODO: Valor aportado, errores o alucinaciones detectadas y criterios de verificación aplicados.
+
+El principal beneficio aportado por la Inteligencia Artificial Generativa ha
+sido la agilización en la puesta en marcha del proyecto y en la traducción de
+ideas experimentales a código funcional. La asistencia resultó especialmente
+útil para configurar la estructura inicial del repositorio, generar los
+módulos encargados de ejecutar las consultas y automatizar unos
+\textit{benchmarks} sencillos pero reproducibles dentro del estudio de Spark.
+Del mismo modo, al desarrollarse el informe en paralelo a las iteraciones del código,
+la herramienta facilitó mantener la coherencia entre las versiones
+implementadas y su documentación técnica.
+
+Junto a esa agilidad operativa, destaca el valor de la IAG como apoyo
+formativo en un trabajo cuyo fin último era comprender el funcionamiento
+interno de Apache Spark. Al enfrentarse a cada mejora, desde el tipado
+explícito hasta los marcos físicos de ventana, el diálogo continuo permitió
+plantear dudas concretas, contrastar hipótesis y recibir explicaciones
+inmediatas sobre operadores físicos, planificación adaptativa o gestión de
+memoria, convirtiendo el proceso de optimización en una tutorización activa.
+
+No obstante, la experiencia también dejó patentes dos limitaciones claras. La
+primera es la tendencia a una escritura robotizada en la generación de textos,
+caracterizada por un uso repetitivo de listas con viñetas, paréntesis, guiones
+y giros artificiales que restan naturalidad a la redacción y exigen imponer
+pautas estilísticas explícitas y revisiones sucesivas para lograr un texto
+adecuado. La segunda limitación es la propensión a la sobreingeniería, ya que la
+herramienta tiende con facilidad a resolver un problema añadiendo capas,
+abstracciones o código nuevo en lugar de simplificar o eliminar lo superfluo,
+lo que obliga al desarrollador a intervenir para preservar soluciones limpias y
+proporcionadas.
+
+En última instancia, trabajar de forma conjunta con estas herramientas entraña
+el riesgo de dejarse llevar por la comodidad y delegar por completo la toma de
+decisiones sin ejercer un pensamiento crítico. Frente a ello, resulta
+fundamental que el usuario mantenga el control del proceso, guíe la dirección
+del trabajo, revise los resultados y cuestione cada propuesta generada. Desde
+la perspectiva de un estudiante, el propósito de este proyecto no se limitaba
+a acelerar tres consultas concretas, sino a construir una base sólida de
+conceptos fundamentales de Spark sobre la que profundizar en el futuro, y ese
+aprendizaje solo es genuino cuando se utiliza la Inteligencia Artificial como
+un interlocutor crítico que ayuda a aclarar dudas mientras se vigila y reduce
+al mínimo cualquier sesgo introducido por la propia herramienta.
+
+Por todo ello, resulta esencial que el usuario evalúe de forma crítica los
+resultados obtenidos, sea capaz de discernir entre aquellas tareas que requieren
+mayor atención y análisis personal y aquellas en las que resulta razonable
+permitir una mayor automatización; además de mantener siempre un objetivo claro de
+aprendizaje. Si delegamos nuestro aprendizaje en la Inteligencia Artificial,
+perdemos el beneficio real que ofrece enfrentarse a un proyecto técnico y
+comprenderlo en profundidad. No debemos ceder íntegramente el desarrollo a las
+máquinas, puesto que es precisamente la capacidad de aprender, cuestionar y
+asimilar ese conocimiento lo que nos permite avanzar y desarrollarnos como
+personas.
 
 % ==============================================================================
-\section{Conclusiones y Trabajo Futuro}
+\section{Conclusiones}
 % ==============================================================================
-
-\subsection{Conclusiones}
-% TODO: Cierre general enlazando con los objetivos iniciales.
-
-\subsection{Líneas de trabajo futuro}
-% TODO: Posibles extensiones (p. ej., ejecución en clúster distribuido, Delta Lake/Iceberg, particionado en disco, etc.).
 
 % ==============================================================================
 % Referencias
