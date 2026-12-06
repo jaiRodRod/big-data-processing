@@ -1460,7 +1460,235 @@ limitación motiva directamente la optimización específica de funciones de
 ventana que se abordará en $v_5$.
 
 \subsection{v5 — Optimización de funciones de ventana (\texttt{Window})}
-% TODO: Refinamiento de partitionBy, orderBy y marcos (rowsBetween/rangeBetween) en Q3, impacto en ordenación y shuffle.
+
+\subsubsection{Cambios implementados: poda de columnas, marco \texttt{RowFrame} y coalescencia AQE}
+
+Tras comprobar en $v_4$ que el ajuste del paralelismo de \textit{shuffle}
+mitiga el desbordamiento a disco pero no impide el agotamiento de espacio en
+\textit{Large}, la versión $v_5$ actúa de forma específica sobre la consulta
+$Q_3$, implementada en
+\texttt{src/\allowbreak version5/\allowbreak q3\_v5.py}. Las consultas $Q_1$ y
+$Q_2$, ubicadas en \texttt{src/\allowbreak version5/\allowbreak q1\_v5.py} y
+\texttt{src/\allowbreak version5/\allowbreak q2\_v5.py}, conservan
+íntegramente la lógica y la configuración
+\texttt{configure\_v4\_partitioning} de la iteración anterior para mantener la
+comparabilidad incremental.
+
+En $v_0$ a $v_4$, $Q_3$ encadenaba llamadas a \texttt{withColumn} directamente
+sobre el \textit{DataFrame} de transacciones, conservando en la salida las once
+columnas originales del esquema. Esta decisión impedía a Spark aplicar la poda
+de columnas en el lector columnar Parquet y obligaba a deserializar, transferir
+por red y ordenar en memoria y disco las once columnas completas durante el
+\textit{shuffle} previo a la ventana. Como primera mejora de $v_5$, se proyectan
+únicamente las tres columnas estrictamente necesarias para el cálculo de la
+ventana, \texttt{From Account}, \texttt{Timestamp} y \texttt{Amount Paid},
+reduciendo de forma sustancial el ancho de cada fila en \texttt{FileScan},
+\texttt{Exchange}, \texttt{Sort} y en los búferes internos del operador
+\texttt{Window}.
+
+En segundo lugar, se elimina la llamada explícita a
+\texttt{repartition(\allowbreak self.\allowbreak shuffle\_\allowbreak
+partitions,\allowbreak "From Account")} introducida en $v_4$. Al generar un
+intercambio de tipo \texttt{REPARTITION\_BY\_NUM}, aquel reparticionado manual
+impedía que la ejecución adaptativa fusionase particiones tras la etapa de
+intercambio. Al suprimirlo, el propio operador \texttt{Window} inserta un
+\texttt{Exchange} con política \texttt{ENSURE\_REQUIREMENTS} sobre
+\texttt{From Account} respetando \texttt{spark.\allowbreak sql.\allowbreak
+shuffle.\allowbreak partitions}, fijado en 32, 64 y 128 según el tamaño, pero
+permitiendo ahora que AQE coalesca dinámicamente las particiones cuando el
+volumen podado es reducido y las mantenga separadas cuando los datos crecen.
+
+Por último, se refina la especificación del marco de ventana para el cálculo del
+acumulado \texttt{running\_total\_paid}. En Spark, una función de agregación
+como \texttt{F.sum} sobre una ventana con cláusula \texttt{orderBy} emplea por
+defecto un marco de rango \texttt{RangeFrame}, equivalente a \texttt{RANGE
+BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW}. Esta semántica obliga a comparar
+los valores de \texttt{Timestamp} entre filas consecutivas para detectar empates y
+gestionar un búfer distinto al de las funciones basadas en posición física. Al
+definir una ventana acumulativa explícita mediante
+\texttt{rowsBetween(\allowbreak Window.\allowbreak unboundedPreceding,\allowbreak
+Window.\allowbreak currentRow)}, todas las expresiones de $Q_3$, esto es
+\texttt{lag}, \texttt{sum}, \texttt{avg} y \texttt{row\_number}, quedan
+unificadas bajo \texttt{RowFrame} y se evalúan en una única pasada incremental.
+
+\subsubsection{Resultados experimentales en los conjuntos \textit{Small} y \textit{Medium}}
+
+Los Cuadros~\ref{tab:v5_timings_small} y~\ref{tab:v5_metrics_small} recogen los
+tiempos medidos y las métricas internas de Spark para $v_5$ en el conjunto
+\textit{Small}, mientras que los Cuadros~\ref{tab:v5_timings_medium}
+y~\ref{tab:v5_metrics_medium} presentan los resultados equivalentes en el
+conjunto \textit{Medium}, completándose todas las ejecuciones de prueba y
+registro sin incidencias.
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_5$ sobre el conjunto \textit{Small}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v5_timings_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 3,31 & 0,06 & 0,68 & 0,74 & 0,72 & 0,80 & 0,03 \\
+$Q_2$ & 2,79 & 0,10 & 2,34 & 2,44 & 2,38 & 2,69 & 0,13 \\
+$Q_3$ & 4,61 & 0,06 & 4,37 & 4,43 & 4,33 & 4,79 & 0,18 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_5$ sobre el conjunto \textit{Small}.}
+\label{tab:v5_metrics_small}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 119 & 1  & 0,54 & 0,39   & 0,21   & 0,00 & 1149 & 4,08 \\
+$Q_2$ & 26 & 418 & 13 & 1,01 & 151,11 & 131,93 & 0,00 & 2577 & 5,12 \\
+$Q_3$ & 5  & 67  & 18 & 0,22 & 81,89  & 163,79 & 0,00 & 2360 & 5,31 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_5$ sobre el conjunto \textit{Medium}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v5_timings_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 6,31  & 0,06 & 3,38  & 3,43  & 3,37  & 3,63  & 0,10 \\
+$Q_2$ & 11,31 & 0,13 & 11,24 & 11,37 & 11,33 & 12,03 & 0,30 \\
+$Q_3$ & 30,58 & 0,11 & 29,37 & 29,49 & 29,36 & 30,17 & 0,33 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_5$ sobre el conjunto \textit{Medium}.}
+\label{tab:v5_metrics_medium}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 168 & 1  & 1,49 & 0,67   & 0,35    & 0,00    & 2545 & 10,01 \\
+$Q_2$ & 26 & 482 & 19 & 3,23 & 765,74 & 684,97  & 0,00    & 6054 & 22,23 \\
+$Q_3$ & 5  & 89  & 19 & 0,31 & 503,44 & 1006,87 & 1570,26 & 4786 & 33,46 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsubsection{Comportamiento en \textit{Large} y superación del cuello de botella}
+
+La gran conquista de $v_5$ se produce en el conjunto \textit{Large}, donde por
+primera vez en toda la evolución del proyecto las tres consultas completan su
+ejecución sin errores ni agotamiento de disco. En la ejecución individual de
+control, $Q_1$ finaliza en 20,03~s, $Q_2$ en 38,21~s y $Q_3$ en 167,03~s, con
+0,07~s de carga y 166,96~s de consulta. Al haberse superado el fallo de disco,
+resultó posible ejecutar por primera vez la batería completa de calentamiento,
+métricas internas y cinco mediciones repetidas sobre \textit{Large}, cuyos
+resultados se detallan en los Cuadros~\ref{tab:v5_timings_large}
+y~\ref{tab:v5_metrics_large}.
+
+\begin{table}[H]
+\centering
+\caption{Tiempos de ejecución de $v_5$ sobre el conjunto \textit{Large}, con 1 pasada de calentamiento y 5 medidas.}
+\label{tab:v5_timings_large}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Consulta} & \textbf{Calent. (s)} & \textbf{Carga med. (s)} & \textbf{Ejec. med. (s)} & \textbf{Total med. (s)} & \textbf{Mín. (s)} & \textbf{Máx. (s)} & \textbf{Desv. est. (s)} \\
+\midrule
+$Q_1$ & 21,21  & 0,09 & 17,82  & 17,91  & 17,71  & 18,05  & 0,14 \\
+$Q_2$ & 37,96  & 0,14 & 37,21  & 37,35  & 36,86  & 37,51  & 0,28 \\
+$Q_3$ & 165,17 & 0,11 & 162,44 & 162,55 & 162,04 & 163,99 & 0,79 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Métricas internas de Spark para $v_5$ sobre el conjunto \textit{Large}.}
+\label{tab:v5_metrics_large}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+\textbf{Query} & \textbf{Stages} & \textbf{Tasks} & \textbf{Parts} & \textbf{Read (MB)} & \textbf{ShufR (MB)} & \textbf{ShufW (MB)} & \textbf{Spill (MB)} & \textbf{GC (ms)} & \textbf{Total (s)} \\
+\midrule
+$Q_1$ & 14 & 308 & 1   & 8,36  & 1,43    & 0,73    & 0,00    & 10866 & 38,64  \\
+$Q_2$ & 26 & 664 & 17  & 16,69 & 1499,46 & 1412,48 & 4245,86 & 35053 & 78,09  \\
+$Q_3$ & 5  & 258 & 128 & 1,76  & 2840,85 & 5681,69 & 2566,85 & 33684 & 192,24 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+El motivo por el que $Q_3$ consigue completar el volumen masivo reside en el
+efecto combinado de la poda de columnas y el control del paralelismo. Al
+proyectar únicamente las tres columnas requeridas antes del intercambio, la
+escritura de \textit{shuffle} sobre los cerca de 180 millones de filas de
+\textit{Large} se contiene en 5681,69~MB, evitando saturar el almacenamiento
+temporal local en \texttt{Bypass\-Merge\-Sort\-Shuffle\-Writer}, mientras que
+las 128 particiones mantienen el \textit{spill} acotado en 2566,85~MB y
+permiten concluir la consulta con una mediana de 162,55~s.
+
+\subsubsection{Comparativa frente a \texorpdfstring{$v_4$}{v4} y análisis del plan físico}
+
+Tal como cabía esperar, $Q_1$ y $Q_2$ mantienen el mismo comportamiento que en
+$v_4$, con medianas de 0,74~s y 2,44~s en \textit{Small}, y de 3,43~s y 11,37~s
+en \textit{Medium}, conservando idéntico número de etapas, tareas y volumen de
+\textit{shuffle}. En contraste, $Q_3$ experimenta una mejora sustancial en
+todos los indicadores. En \textit{Small}, la mediana total desciende de 6,98~s
+en $v_4$ a 4,43~s en $v_5$, un 36,5\,\% menos, mientras que la lectura de
+\textit{shuffle} cae de 244,07~MB a 81,89~MB y la escritura de 488,14~MB a
+163,79~MB, lo que representa una reducción del 66,4\,\% en el tráfico de red y
+disco, junto con un recorte del tiempo de recolección de basura del 51,2\,\%,
+pasando de 4834~ms a 2360~ms. En \textit{Medium}, la mediana total se reduce de
+41,48~s a 29,49~s, un 28,9\,\% más rápida, el \textit{shuffle} leído y escrito
+cae exactamente dos tercios hasta 503,44~MB y 1006,87~MB, el \textit{spill}
+disminuye de 1797,50~MB a 1570,26~MB, un 12,6\,\% adicional respecto a $v_4$ y
+un 71,9\,\% respecto a $v_3$, y el tiempo de GC se desploma un 67,9\,\%, de
+14\,902~ms a 4786~ms.
+
+La inspección de los planes físicos confirma cómo se materializan estas tres
+optimizaciones. En primer lugar, el nodo \texttt{FileScan parquet} pasa de
+leer el esquema completo de once columnas a leer exclusivamente
+\texttt{Timestamp}, \texttt{From Account} y \texttt{Amount Paid}. En segundo
+lugar, en \textit{Small} y \textit{Medium}, la eliminación del reparticionado
+rígido devuelve al plan el nodo \texttt{AQEShuffleRead coalesced} sobre un
+\texttt{Exchange hashpartitioning} con \texttt{ENSURE\_REQUIREMENTS},
+permitiendo que AQE reduzca las particiones de 32 a 18 en \textit{Small} y de
+64 a 19 en \textit{Medium}, mientras que en \textit{Large}, al ser mucho mayor
+el volumen de datos tras la poda, AQE decide conservar íntegras las 128
+particiones sin fusionarlas. En tercer lugar, dentro del operador
+\texttt{Window}, la definición de \texttt{running\_total\_paid} aparece ahora
+con \texttt{specified\-window\-frame(\allowbreak RowFrame,\allowbreak
+unbounded\-preceding\$(),\allowbreak current\-row\$())}, unificando las cuatro
+funciones bajo el mismo tipo de marco físico y evitando comparaciones de rango
+sobre \texttt{Timestamp}.
+
+\subsubsection{Conclusión sobre la optimización de funciones de ventana}
+
+La quinta iteración demuestra que las consultas analíticas con operadores
+\texttt{Window} son especialmente sensibles al ancho de fila y al diseño de los
+marcos de evaluación. Podar las columnas innecesarias antes del intercambio,
+unificar las funciones bajo \texttt{RowFrame} y permitir que AQE ajuste
+dinámicamente el particionado tras la reducción de tamaño recorta en dos
+tercios el volumen de \textit{shuffle}, reduce la latencia de $Q_3$ hasta un
+36,5\,\% en los conjuntos menores y, lo que resulta decisivo, desbloquea la
+ejecución completa del conjunto \textit{Large} dentro de las restricciones de
+memoria y disco de la máquina.
 
 % ==============================================================================
 \section{Análisis Global y Comparativa de Resultados}
